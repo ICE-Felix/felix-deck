@@ -254,10 +254,10 @@ packages:
     dependency: "direct main"
     description:
       name: icefelix_window_manager
-      sha256: "58f74bbcf65d8c78798491ae3cbf4d4a57b501d216311340b4bca962ccfb1bca"
+      sha256: "77834d17ab855b9fcd7f5eb709b2196c65e147d574fc09991fa823de3bc32086"
       url: "https://pub.dev"
     source: hosted
-    version: "0.6.0"
+    version: "0.6.1"
   integration_test:
     dependency: "direct dev"
     description: flutter
