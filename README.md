@@ -101,7 +101,7 @@ flutter drive --driver=test_driver/integration_test.dart \
   --target=integration_test/verify_test.dart -d macos
 ```
 
-The second command runs the real app: it plays files from `demo/` in the
+The last command runs the real app: it plays files from `demo/` in the
 app's sandbox container, measures the equalizer and volume on the live output
 spectrum, and exercises docking, undocking, magnetic snapping and roll-up
 with real windows. Tests whose audio file is missing are skipped; the file
@@ -109,5 +109,15 @@ names are at the top of `integration_test/verify_test.dart`.
 
 ## Status
 
-Early. Known gaps: nothing is persisted between runs, there is no drag and
-drop, and the look is fixed (no skins).
+Early. The chosen skin and the equalizer AUTO settings are kept between runs;
+the playlist is not. There is no drag and drop yet.
+
+## Credits
+
+The sprite positions used to draw classic skins follow the layout documented
+by [Webamp](https://github.com/captbaritone/webamp) (MIT licence). No skin is
+included in this repository; load your own `.wsz`.
+
+## Licence
+
+BSD 3-Clause, see [LICENSE](LICENSE).
