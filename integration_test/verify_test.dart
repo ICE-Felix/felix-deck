@@ -13,6 +13,7 @@ import 'package:felix_deck/src/deck_ui.dart';
 import 'package:felix_deck/src/panel_windows.dart';
 import 'package:felix_deck/src/player_window.dart';
 import 'package:felix_deck/src/protocol.dart';
+import 'package:felix_deck/src/spectrum.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:icefelix_window_manager/icefelix_window_manager.dart';
@@ -25,8 +26,8 @@ void equalizerMain() => runEqualizerWindow();
 @pragma('vm:entry-point')
 void playlistMain() => runPlaylistWindow();
 
-/// FFT bin width for a 256-sample window at 44.1 kHz.
-const double _binHz = 44100 / 256;
+/// Width of one bin of the live output spectrum.
+final double _binHz = binWidthHz(spectrumWindow ~/ 2);
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -106,7 +107,8 @@ void main() {
 
         final before = rt.engine.position.value;
         final levels = <double>[];
-        void sample() => levels.addAll(barLevels(rt.engine.spectrum.value, 18));
+        void sample() =>
+            levels.addAll(barLevels(rt.engine.spectrum.value, spectrumBars));
         rt.engine.spectrum.addListener(sample);
         await Future<void>.delayed(const Duration(seconds: 3));
         rt.engine.spectrum.removeListener(sample);

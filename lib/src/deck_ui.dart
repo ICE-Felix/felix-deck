@@ -4,6 +4,8 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:icefelix_window_manager/icefelix_window_manager.dart';
 
+import 'spectrum.dart';
+
 /// Shared look of the three windows: a dark brushed-metal hi-fi unit with a
 /// phosphor display. Everything is drawn in Flutter; there are no bitmaps.
 abstract final class Deck {
@@ -404,7 +406,11 @@ class _SliderPainter extends CustomPainter {
 
 /// Spectrum analyser bars with falling peak markers.
 class SpectrumBars extends StatefulWidget {
-  const SpectrumBars({super.key, required this.spectrum, this.bars = 18});
+  const SpectrumBars({
+    super.key,
+    required this.spectrum,
+    this.bars = spectrumBars,
+  });
 
   final ValueNotifier<Float32List> spectrum;
   final int bars;
@@ -462,46 +468,6 @@ class _SpectrumBarsState extends State<SpectrumBars> {
       peaks: List<double>.of(_peaks),
     ),
   );
-}
-
-/// Magnitude shown as an empty bar; see [barLevels].
-const double _spectrumFloor = 0.5;
-
-/// Groups FFT bins into [bars] levels (0..1) on a roughly logarithmic
-/// frequency scale, so bass does not crowd into the first bar.
-List<double> barLevels(Float32List fft, int bars) {
-  final levels = List<double>.filled(bars, 0);
-  if (fft.isEmpty) return levels;
-  // Only the lower three quarters carry musical content at 44.1 kHz.
-  final usable = math.max(bars, (fft.length * 0.75).floor());
-  var previousEnd = 0;
-  for (var i = 0; i < bars; i++) {
-    // Each bar starts where the previous one ended: at the low end the
-    // logarithmic scale is narrower than one bin, and without this several
-    // bars would read the same bin.
-    final start = math.min(
-      math.max((math.pow(usable, i / bars) - 1).floor(), previousEnd),
-      fft.length - 1,
-    );
-    final end = math.min(
-      math.max((math.pow(usable, (i + 1) / bars) - 1).ceil(), start + 1),
-      fft.length,
-    );
-    previousEnd = end;
-    var peak = 0.0;
-    for (var bin = start; bin < end; bin++) {
-      peak = math.max(peak, fft[bin]);
-    }
-    // The magnitudes are logarithmic: 1.0 is full scale and 12 dB is about
-    // 0.16, so the bottom half of the range is 36 dB down and below. Showing
-    // only the top half keeps ordinary music in the middle of the bars
-    // instead of pinned near the top.
-    levels[i] = ((peak - _spectrumFloor) / (1 - _spectrumFloor)).clamp(
-      0.0,
-      1.0,
-    );
-  }
-  return levels;
 }
 
 class _SpectrumPainter extends CustomPainter {

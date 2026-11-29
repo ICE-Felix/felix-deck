@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_soloud/flutter_soloud.dart';
 
 import 'protocol.dart';
+import 'spectrum.dart';
 
 /// One playlist entry.
 @immutable
@@ -96,7 +97,7 @@ class PlayerEngine extends ChangeNotifier {
     _soloud.setGlobalVolume(_volume);
     _soloud.setVisualizationEnabled(
       true,
-      windowSize: 256,
+      windowSize: spectrumWindow,
       kind: VisualizationKind.fft,
     );
     _visualizationSub = _soloud.audioVisualizationEvents.listen((data) {
@@ -109,6 +110,15 @@ class PlayerEngine extends ChangeNotifier {
       (_) => _pollPosition(),
     );
   }
+
+  /// The audio leaving the mixer, as interleaved 32-bit float PCM at the
+  /// engine's sample rate and channel count. This is the signal the output
+  /// device receives; tests analyse it to check what the analyser shows.
+  @visibleForTesting
+  Stream<Uint8List> debugStartOutputTap() => _soloud.startMixerOutputStream();
+
+  @visibleForTesting
+  void debugStopOutputTap() => _soloud.stopMixerOutputStream();
 
   // ---------------------------------------------------------------- playlist
 
