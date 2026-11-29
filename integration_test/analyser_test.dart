@@ -45,7 +45,7 @@ void main() {
   late String sweepPath;
 
   setUpAll(() async {
-    rt = await runPlayerWindow();
+    rt = await runPlayerWindow(useSavedSkin: false);
     sweepPath = '${Platform.environment['HOME']}/demo/bar_sweep.wav';
     File(sweepPath)
       ..createSync(recursive: true)

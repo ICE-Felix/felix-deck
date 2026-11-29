@@ -5,10 +5,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:icefelix_window_manager/icefelix_window_manager.dart';
 
+import 'deck_layout.dart';
 import 'deck_ui.dart';
 import 'dev_tools.dart';
 import 'player_window.dart';
 import 'protocol.dart';
+import 'skin/skin_panels.dart';
+import 'skin/wsz_skin.dart';
 
 /// Link from a panel window to the player window that opened it.
 ///
@@ -22,6 +25,17 @@ class PanelLink extends ChangeNotifier {
   final WindowManager _wm = WindowManager.instance;
 
   DeckState _state = const DeckState();
+
+  /// Whether the player asks for the classic-skin look.
+  bool skinned = false;
+
+  /// Playing position, as last reported by the player.
+  final ValueNotifier<Duration> position = ValueNotifier<Duration>(
+    Duration.zero,
+  );
+
+  /// Bumped every time the player switches the look.
+  final ValueNotifier<int> themeChanges = ValueNotifier<int>(0);
   DeckState get state => _state;
 
   StreamSubscription<WindowMessage>? _messagesSub;
@@ -70,6 +84,11 @@ class PanelLink extends ChangeNotifier {
         notifyListeners();
       case Msg.snapTo:
         await _wm.setPosition(rectFromMessage(data).topLeft);
+      case Msg.position:
+        position.value = Duration(milliseconds: data['ms']! as int);
+      case Msg.theme:
+        skinned = data['skinned']! as bool;
+        themeChanges.value++;
     }
   }
 
@@ -83,55 +102,174 @@ class PanelLink extends ChangeNotifier {
   }
 }
 
+/// Sizes a panel window for the current look.
+Future<void> _applyPanelLayout(String kind, {required bool skinned}) async {
+  final wm = WindowManager.instance;
+  final layout = skinned ? DeckLayout.skinned : DeckLayout.builtIn;
+  if (kind == PanelKind.equalizer) {
+    final size = Size(layout.width, layout.equalizerHeight);
+    await wm.setMinSize(size);
+    await wm.setMaxSize(size);
+    await wm.setSize(size);
+  } else {
+    await wm.setMinSize(Size(layout.width, layout.playlistMinHeight));
+    await wm.setMaxSize(Size(layout.width, layout.playlistMaxHeight));
+    await wm.setSize(Size(layout.width, layout.playlistHeight));
+  }
+}
+
+/// The saved skin, or null when there is none or it no longer loads.
+Future<WszSkin?> _loadSavedSkin() async {
+  final bytes = ThemeStore.read();
+  if (bytes == null) return null;
+  try {
+    return await WszSkin.decode(bytes);
+  } on SkinException {
+    return null;
+  }
+}
+
 /// Common start-up of a panel window: style it, connect it, then show it.
-Future<void> _runPanel({
-  required Size size,
-  required Size minSize,
-  required Size maxSize,
-  required String name,
-  required Widget Function(PanelLink link) builder,
-}) async {
+Future<void> _runPanel(String kind) async {
   WidgetsFlutterBinding.ensureInitialized();
   final wm = WindowManager.instance;
   await wm.ensureInitialized();
   await wm.setFrameless(true);
-  await wm.setMinSize(minSize);
-  await wm.setMaxSize(maxSize);
-  await wm.setSize(size);
 
-  // Arguments are "<player window id>|<x>|<y>". Dropping the system title
-  // bar shifts the window, so it moves to its slot only after being styled.
+  // Arguments are "<player window id>|<x>|<y>|<1 if skinned>". Dropping the
+  // system title bar shifts the window, so it moves to its slot only after
+  // being styled.
   final launch = wm.windows.arguments!.split('|');
   final player = WindowId(int.parse(launch[0]));
+  final link = PanelLink(player)
+    ..skinned = launch.length > 3 && launch[3] == '1';
+  final skin = link.skinned ? await _loadSavedSkin() : null;
+  await _applyPanelLayout(kind, skinned: skin != null);
   await wm.setPosition(
     Offset(double.parse(launch[1]), double.parse(launch[2])),
   );
-  final link = PanelLink(player);
   await link.start();
-  runApp(DeckApp(child: builder(link)));
+  runApp(
+    DeckApp(
+      child: PanelHost(kind: kind, link: link, initialSkin: skin),
+    ),
+  );
   // The window was created hidden so it never appears with a system frame.
   await wm.show();
-  DevTools.scheduleCapture(name);
+  DevTools.scheduleCapture(kind);
 }
 
-Future<void> runEqualizerWindow() {
-  const size = Size(Deck.width, Deck.equalizerHeight);
-  return _runPanel(
-    name: PanelKind.equalizer,
-    size: size,
-    minSize: size,
-    maxSize: size,
-    builder: (link) => EqualizerWindow(link: link),
-  );
+Future<void> runEqualizerWindow() => _runPanel(PanelKind.equalizer);
+
+Future<void> runPlaylistWindow() => _runPanel(PanelKind.playlist);
+
+/// Shows a panel in the current look and follows the player when it changes.
+class PanelHost extends StatefulWidget {
+  const PanelHost({
+    super.key,
+    required this.kind,
+    required this.link,
+    this.initialSkin,
+  });
+
+  final String kind;
+  final PanelLink link;
+  final WszSkin? initialSkin;
+
+  @override
+  State<PanelHost> createState() => _PanelHostState();
 }
 
-Future<void> runPlaylistWindow() => _runPanel(
-  name: PanelKind.playlist,
-  size: const Size(Deck.width, Deck.playlistHeight),
-  minSize: const Size(Deck.width, Deck.playlistMinHeight),
-  maxSize: const Size(Deck.width, Deck.playlistMaxHeight),
-  builder: (link) => PlaylistWindow(link: link),
-);
+class _PanelHostState extends State<PanelHost> {
+  late WszSkin? _skin = widget.initialSkin;
+
+  PanelLink get _link => widget.link;
+
+  @override
+  void initState() {
+    super.initState();
+    _link.themeChanges.addListener(_onThemeChanged);
+  }
+
+  @override
+  void dispose() {
+    _link.themeChanges.removeListener(_onThemeChanged);
+    super.dispose();
+  }
+
+  Future<void> _onThemeChanged() async {
+    final skin = _link.skinned ? await _loadSavedSkin() : null;
+    await _applyPanelLayout(widget.kind, skinned: skin != null);
+    if (!mounted) return;
+    final previous = _skin;
+    setState(() => _skin = skin);
+    WidgetsBinding.instance.addPostFrameCallback((_) => previous?.dispose());
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final skin = _skin;
+    if (skin == null) {
+      return widget.kind == PanelKind.equalizer
+          ? EqualizerWindow(link: _link)
+          : PlaylistWindow(link: _link);
+    }
+    return ListenableBuilder(
+      listenable: _link,
+      builder: (context, _) {
+        final state = _link.state;
+        if (widget.kind == PanelKind.equalizer) {
+          return SkinEqualizerWindow(
+            skin: skin,
+            state: state,
+            onChanged: ({required enabled, required gainsDb}) =>
+                _link.send(<String, Object?>{
+                  Msg.type: Msg.setEq,
+                  'enabled': enabled,
+                  'gainsDb': gainsDb,
+                }),
+          );
+        }
+        return ValueListenableBuilder<Duration>(
+          valueListenable: _link.position,
+          builder: (context, position, _) => SkinPlaylistWindow(
+            skin: skin,
+            state: state,
+            miniTime: state.currentIndex < 0
+                ? ''
+                : '${position.inMinutes.toString().padLeft(2)}:'
+                      '${(position.inSeconds % 60).toString().padLeft(2, '0')}',
+            size: Size(
+              DeckLayout.skinned.width / DeckLayout.skinScale,
+              DeckLayout.skinned.playlistHeight / DeckLayout.skinScale,
+            ),
+            onAddFiles: () => addFilesToPlaylist(_link),
+            onPlay: (index) => _link.send(<String, Object?>{
+              Msg.type: Msg.selectTrack,
+              'index': index,
+            }),
+            onRemove: (index) => _link.send(<String, Object?>{
+              Msg.type: Msg.removeTrack,
+              'index': index,
+            }),
+            onClear: () =>
+                _link.send(<String, Object?>{Msg.type: Msg.clearTracks}),
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// Lets the user pick audio files and adds them to the player's playlist.
+Future<void> addFilesToPlaylist(PanelLink link) async {
+  final files = await openFiles(acceptedTypeGroups: const [audioFiles]);
+  if (files.isEmpty) return;
+  await link.send(<String, Object?>{
+    Msg.type: Msg.addTracks,
+    'paths': files.map((file) => file.path).toList(),
+  });
+}
 
 // ------------------------------------------------------------------ equalizer
 
@@ -253,14 +391,7 @@ class PlaylistWindow extends StatelessWidget {
 
   final PanelLink link;
 
-  Future<void> _addFiles() async {
-    final files = await openFiles(acceptedTypeGroups: const [audioFiles]);
-    if (files.isEmpty) return;
-    await link.send(<String, Object?>{
-      Msg.type: Msg.addTracks,
-      'paths': files.map((file) => file.path).toList(),
-    });
-  }
+  Future<void> _addFiles() => addFilesToPlaylist(link);
 
   @override
   Widget build(BuildContext context) {

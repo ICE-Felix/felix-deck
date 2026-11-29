@@ -1,15 +1,20 @@
 import 'dart:async';
+import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:icefelix_window_manager/icefelix_window_manager.dart';
 
 import 'clock.dart';
+import 'deck_layout.dart';
 import 'deck_ui.dart';
 import 'dev_tools.dart';
 import 'panel_coordinator.dart';
 import 'player_engine.dart';
 import 'protocol.dart';
+import 'skin/skin_main.dart';
+import 'skin/wsz_skin.dart';
 
 const XTypeGroup audioFiles = XTypeGroup(
   label: 'Audio',
@@ -20,20 +25,37 @@ const XTypeGroup audioFiles = XTypeGroup(
 typedef PlayerRuntime = ({PlayerEngine engine, PanelCoordinator panels});
 
 /// Starts the player window: the only window that owns audio.
-Future<PlayerRuntime> runPlayerWindow() async {
+///
+/// With [useSavedSkin] false the built-in look is used whatever the user
+/// chose last time; tests rely on that.
+Future<PlayerRuntime> runPlayerWindow({bool useSavedSkin = true}) async {
   WidgetsFlutterBinding.ensureInitialized();
   final wm = WindowManager.instance;
   await wm.ensureInitialized();
   await wm.setTitle('Felix Deck');
   await wm.setFrameless(true);
-  const size = Size(Deck.width, Deck.playerHeight);
-  await wm.setMinSize(const Size(Deck.width, Deck.titleBarHeight));
-  await wm.setMaxSize(size);
-  await wm.setSize(size);
 
   final engine = PlayerEngine();
   await engine.init(outputDevice: DevTools.outputDevice);
   final panels = PanelCoordinator(engine)..start();
+
+  WszSkin? skin;
+  if (DevTools.skin.isNotEmpty) {
+    ThemeStore.save(File(DevTools.skin).readAsBytesSync());
+  }
+  final saved = useSavedSkin ? ThemeStore.read() : null;
+  if (saved != null) {
+    try {
+      skin = await WszSkin.decode(saved);
+    } on SkinException {
+      // A skin that no longer loads falls back to the built-in look.
+      ThemeStore.clear();
+    }
+  }
+  panels
+    ..skinned = skin != null
+    ..layout = skin != null ? DeckLayout.skinned : DeckLayout.builtIn;
+  await applyPlayerLayout(panels.layout, shaded: false);
 
   if (DevTools.autoplay.isNotEmpty) {
     engine.addTracks(DevTools.autoplay.split(':'));
@@ -41,7 +63,7 @@ Future<PlayerRuntime> runPlayerWindow() async {
   }
   runApp(
     DeckApp(
-      child: PlayerWindow(engine: engine, panels: panels),
+      child: PlayerWindow(engine: engine, panels: panels, initialSkin: skin),
     ),
   );
   if (DevTools.openPanels) {
@@ -50,6 +72,28 @@ Future<PlayerRuntime> runPlayerWindow() async {
   }
   DevTools.scheduleCapture('player');
   return (engine: engine, panels: panels);
+}
+
+/// Sizes the player window for [layout].
+Future<void> applyPlayerLayout(
+  DeckLayout layout, {
+  required bool shaded,
+}) async {
+  final wm = WindowManager.instance;
+  final size = Size(
+    layout.width,
+    shaded ? layout.shadeHeight : layout.playerHeight,
+  );
+  await wm.setMinSize(Size(layout.width, layout.shadeHeight));
+  await wm.setMaxSize(Size(layout.width, layout.playerHeight));
+  await wm.setSize(size);
+  // The snapshot catches up asynchronously; docking reads it, so wait until
+  // it shows the new size (bounded, in case the system adjusts it).
+  final deadline = DateTime.now().add(const Duration(seconds: 1));
+  while (wm.snapshot.value.bounds.size != size &&
+      DateTime.now().isBefore(deadline)) {
+    await Future<void>.delayed(const Duration(milliseconds: 16));
+  }
 }
 
 /// Shared MaterialApp shell for all three windows.
@@ -67,10 +111,16 @@ class DeckApp extends StatelessWidget {
 }
 
 class PlayerWindow extends StatefulWidget {
-  const PlayerWindow({super.key, required this.engine, required this.panels});
+  const PlayerWindow({
+    super.key,
+    required this.engine,
+    required this.panels,
+    this.initialSkin,
+  });
 
   final PlayerEngine engine;
   final PanelCoordinator panels;
+  final WszSkin? initialSkin;
 
   @override
   State<PlayerWindow> createState() => _PlayerWindowState();
@@ -87,13 +137,94 @@ class _PlayerWindowState extends State<PlayerWindow> {
 
   PlayerEngine get _engine => widget.engine;
 
+  late WszSkin? _skin = widget.initialSkin;
+
+  DeckLayout get _layout => widget.panels.layout;
+
   Future<void> _toggleShade() async {
     final shaded = !_shaded;
-    final height = shaded ? Deck.titleBarHeight : Deck.playerHeight;
-    final delta = height - (shaded ? Deck.playerHeight : Deck.titleBarHeight);
+    final full = _layout.playerHeight;
+    final rolled = _layout.shadeHeight;
+    final delta = shaded ? rolled - full : full - rolled;
     setState(() => _shaded = shaded);
-    await _wm.setSize(Size(Deck.width, height));
+    await _wm.setSize(Size(_layout.width, shaded ? rolled : full));
     await widget.panels.playerHeightChanged(delta);
+  }
+
+  Future<void> _showOptions(Offset globalPosition) async {
+    final choice = await showMenu<String>(
+      context: context,
+      position: RelativeRect.fromLTRB(
+        globalPosition.dx,
+        globalPosition.dy,
+        globalPosition.dx,
+        globalPosition.dy,
+      ),
+      items: [
+        const PopupMenuItem(value: 'load', child: Text('Load skin (.wsz)…')),
+        PopupMenuItem(
+          value: 'builtin',
+          enabled: _skin != null,
+          child: const Text('Built-in look'),
+        ),
+      ],
+    );
+    switch (choice) {
+      case 'load':
+        await _pickSkin();
+      case 'builtin':
+        await _applySkin(null);
+    }
+  }
+
+  Future<void> _pickSkin() async {
+    final file = await openFile(
+      acceptedTypeGroups: const [
+        XTypeGroup(label: 'Classic skin', extensions: <String>['wsz', 'zip']),
+      ],
+    );
+    if (file == null) return;
+    await _applySkinBytes(await file.readAsBytes());
+  }
+
+  /// Decodes, saves and applies a skin; reports a skin that cannot be used.
+  Future<void> _applySkinBytes(Uint8List bytes) async {
+    final WszSkin skin;
+    try {
+      skin = await WszSkin.decode(bytes);
+    } on SkinException catch (error) {
+      if (!mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Cannot use this skin'),
+          content: Text(error.message),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('OK'),
+            ),
+          ],
+        ),
+      );
+      return;
+    }
+    ThemeStore.save(bytes);
+    await _applySkin(skin);
+  }
+
+  /// Switches every window to [skin], or to the built-in look when null.
+  Future<void> _applySkin(WszSkin? skin) async {
+    if (skin == null) ThemeStore.clear();
+    final previous = _skin;
+    widget.panels
+      ..skinned = skin != null
+      ..layout = skin != null ? DeckLayout.skinned : DeckLayout.builtIn;
+    setState(() => _skin = skin);
+    await applyPlayerLayout(widget.panels.layout, shaded: _shaded);
+    await widget.panels.themeChanged();
+    // Drawn with the new skin from the next frame on.
+    WidgetsBinding.instance.addPostFrameCallback((_) => previous?.dispose());
   }
 
   Future<void> _toggleOnTop() async {
@@ -112,6 +243,30 @@ class _PlayerWindowState extends State<PlayerWindow> {
 
   @override
   Widget build(BuildContext context) {
+    final skin = _skin;
+    if (skin != null) {
+      return ListenableBuilder(
+        listenable: widget.panels,
+        builder: (context, _) => SkinMainWindow(
+          skin: skin,
+          engine: _engine,
+          shaded: _shaded,
+          onTop: _onTop,
+          equalizerOpen: widget.panels.isOpen(PanelKind.equalizer),
+          playlistOpen: widget.panels.isOpen(PanelKind.playlist),
+          actions: MainWindowActions(
+            openFiles: _openFiles,
+            toggleShade: _toggleShade,
+            toggleEqualizer: () =>
+                unawaited(widget.panels.toggle(PanelKind.equalizer)),
+            togglePlaylist: () =>
+                unawaited(widget.panels.toggle(PanelKind.playlist)),
+            toggleOnTop: _toggleOnTop,
+            showOptions: _showOptions,
+          ),
+        ),
+      );
+    }
     return ListenableBuilder(
       listenable: Listenable.merge([_engine, widget.panels]),
       builder: (context, _) => DeckWindow(
@@ -297,6 +452,22 @@ class _PlayerWindowState extends State<PlayerWindow> {
           tooltip: 'Always on top',
           active: _onTop,
           onTap: _toggleOnTop,
+        ),
+        const SizedBox(width: 3),
+        Builder(
+          builder: (context) => DeckToggle(
+            label: 'SKIN',
+            tooltip: 'Load a classic skin (.wsz)',
+            active: false,
+            onTap: () {
+              final box = context.findRenderObject()! as RenderBox;
+              unawaited(
+                _showOptions(
+                  box.localToGlobal(box.size.bottomLeft(Offset.zero)),
+                ),
+              );
+            },
+          ),
         ),
       ],
     );

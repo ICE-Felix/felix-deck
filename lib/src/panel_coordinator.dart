@@ -4,7 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:icefelix_window_manager/icefelix_window_manager.dart';
 
-import 'deck_ui.dart';
+import 'deck_layout.dart';
 import 'docking.dart';
 import 'player_engine.dart';
 import 'protocol.dart';
@@ -29,6 +29,38 @@ class PanelCoordinator extends ChangeNotifier {
 
   bool isOpen(String kind) => _panels.containsKey(kind);
 
+  /// Window sizes of the current look.
+  DeckLayout layout = DeckLayout.builtIn;
+
+  /// Whether the windows are drawn from a classic skin.
+  bool skinned = false;
+
+  /// Switches every open panel to the current look and re-stacks the docked
+  /// ones under the player at their new sizes.
+  Future<void> themeChanged() async {
+    final player = _playerRect;
+    final docked = _docked.toList()
+      ..sort((a, b) => _panelRects[a]!.top.compareTo(_panelRects[b]!.top));
+    for (final entry in _panels.entries) {
+      final height = entry.key == PanelKind.equalizer
+          ? layout.equalizerHeight
+          : layout.playlistHeight;
+      final old = _panelRects[entry.value]!;
+      _panelRects[entry.value] = old.topLeft & Size(layout.width, height);
+      await _send(entry.value, <String, Object?>{
+        Msg.type: Msg.theme,
+        'skinned': skinned,
+      });
+    }
+    var top = player.bottom;
+    for (final id in docked) {
+      final rect = Offset(player.left, top) & _panelRects[id]!.size;
+      _panelRects[id] = rect;
+      top = rect.bottom;
+      await _send(id, rectToMessage(Msg.snapTo, rect));
+    }
+  }
+
   /// Whether the panel is open and currently docked.
   bool isDocked(String kind) => _docked.contains(_panels[kind]);
 
@@ -49,11 +81,13 @@ class PanelCoordinator extends ChangeNotifier {
     _messagesSub = _wm.windows.messages.listen(_onMessage);
     _changesSub = _wm.windows.changes.listen(_onWindowsChanged);
     _engine.addListener(_broadcastState);
+    _engine.position.addListener(_broadcastPosition);
   }
 
   @override
   void dispose() {
     _engine.removeListener(_broadcastState);
+    _engine.position.removeListener(_broadcastPosition);
     unawaited(_messagesSub?.cancel());
     unawaited(_changesSub?.cancel());
     super.dispose();
@@ -75,15 +109,17 @@ class PanelCoordinator extends ChangeNotifier {
     if (!_opening.add(kind)) return;
     try {
       final height = kind == PanelKind.equalizer
-          ? Deck.equalizerHeight
-          : Deck.playlistHeight;
+          ? layout.equalizerHeight
+          : layout.playlistHeight;
       final rect = _nextDockSlot(height);
       final id = await _wm.windows.create(
         entrypoint: kind == PanelKind.equalizer
             ? 'equalizerMain'
             : 'playlistMain',
-        // Who to talk to, and where to settle once styled.
-        arguments: '${_wm.windows.current.value}|${rect.left}|${rect.top}',
+        // Who to talk to, where to settle once styled, and which look.
+        arguments:
+            '${_wm.windows.current.value}|${rect.left}|${rect.top}|'
+            '${skinned ? 1 : 0}',
         bounds: WindowBounds(position: rect.topLeft, size: rect.size),
         visible: false,
       );
@@ -105,7 +141,7 @@ class PanelCoordinator extends ChangeNotifier {
       final rect = _panelRects[id];
       if (rect != null && rect.bottom > bottom) bottom = rect.bottom;
     }
-    return Rect.fromLTWH(player.left, bottom, Deck.width, height);
+    return Rect.fromLTWH(player.left, bottom, layout.width, height);
   }
 
   void _onWindowsChanged(List<WindowId> open) {
@@ -182,6 +218,18 @@ class PanelCoordinator extends ChangeNotifier {
               .toList(growable: false),
         );
     }
+  }
+
+  /// The playlist shows the playing position in its small display.
+  void _broadcastPosition() {
+    final playlist = _panels[PanelKind.playlist];
+    if (playlist == null) return;
+    unawaited(
+      _send(playlist, <String, Object?>{
+        Msg.type: Msg.position,
+        'ms': _engine.position.value.inMilliseconds,
+      }),
+    );
   }
 
   void _broadcastState() {

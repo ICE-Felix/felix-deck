@@ -37,6 +37,7 @@ dependencies:
   flutter_soloud: ^5.4.0
   file_selector: ^1.1.0
   icefelix_window_manager: ^0.6.0
+  archive: ^4.7.1
 
 dev_dependencies:
   flutter_test:

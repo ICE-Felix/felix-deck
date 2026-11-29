@@ -49,13 +49,35 @@ Development switches (`--dart-define`), all off by default:
 - `FELIX_DECK_AUTOPLAY=/a.wav:/b.wav` — load and play at start-up. The app is
   sandboxed, so the files must be inside its container.
 - `FELIX_DECK_OPEN_PANELS=true` — open the equalizer and playlist at start-up.
+- `FELIX_DECK_SKIN=/path/skin.wsz` — apply that skin at start-up.
 - `FELIX_DECK_CAPTURE_DIR=/dir` — each window saves a PNG of itself (debug
   builds only).
+
+## Skins
+
+Besides its own look, Felix Deck draws all three windows from classic skins:
+the `.wsz` files (a zip of bitmaps in the classic 275-pixel layout) made for
+classic desktop players. Choose one from the options menu: the `SKIN` button
+in the built-in look, or the small button at the top left of a skinned
+player. The choice is kept for the next start.
+
+No skin ships with the app. Skins are artwork by their authors; use ones you
+have the right to use. Skins are treated as untrusted files: only the known
+bitmaps and text files are read, sizes are capped, and nothing is written out
+of the archive.
+
+Not drawn yet: the shaded equalizer and playlist, the small transport buttons
+of the playlist, and the playlist's SEL, MISC and LIST menus. The preamp
+slider is shown at 0 dB because the audio engine has no preamp.
 
 ## Tests
 
 ```bash
 flutter test                      # docking maths, spectrum bars, formatting
+flutter drive --driver=test_driver/integration_test.dart \
+  --target=integration_test/analyser_test.dart -d macos   # every analyser bar
+flutter drive --driver=test_driver/integration_test.dart \
+  --target=integration_test/skin_test.dart -d macos       # needs demo/skin_under_test.wsz
 flutter drive --driver=test_driver/integration_test.dart \
   --target=integration_test/verify_test.dart -d macos
 ```

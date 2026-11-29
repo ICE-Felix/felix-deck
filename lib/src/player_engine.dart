@@ -81,6 +81,9 @@ class PlayerEngine extends ChangeNotifier {
     isPlaying: _isPlaying,
     eqEnabled: _eqEnabled,
     eqGainsDb: List<double>.of(_eqGainsDb),
+    durationsMs: [
+      for (final track in _tracks) _durations[track.path]?.inMilliseconds ?? -1,
+    ],
   );
 
   /// Starts the audio engine on the system default output, or on the first
@@ -273,7 +276,33 @@ class PlayerEngine extends ChangeNotifier {
 
   Future<void> next() async {
     if (_tracks.isEmpty) return;
-    await playIndex((_currentIndex + 1) % _tracks.length);
+    await playIndex(_nextIndex());
+  }
+
+  /// Whether the playlist starts over after its last track.
+  bool get repeat => _repeat;
+  bool _repeat = false;
+  set repeat(bool value) {
+    _repeat = value;
+    notifyListeners();
+  }
+
+  /// Whether the next track is picked at random.
+  bool get shuffle => _shuffle;
+  bool _shuffle = false;
+  set shuffle(bool value) {
+    _shuffle = value;
+    notifyListeners();
+  }
+
+  final math.Random _random = math.Random();
+
+  int _nextIndex() {
+    if (_shuffle && _tracks.length > 1) {
+      final pick = _random.nextInt(_tracks.length - 1);
+      return pick >= _currentIndex ? pick + 1 : pick;
+    }
+    return (_currentIndex + 1) % _tracks.length;
   }
 
   Future<void> previous() async {
@@ -334,7 +363,8 @@ class PlayerEngine extends ChangeNotifier {
   // ---------------------------------------------------------------- internal
 
   Future<void> _onTrackFinished() async {
-    if (_tracks.length <= 1 || _currentIndex == _tracks.length - 1) {
+    final atEnd = _tracks.length <= 1 || _currentIndex == _tracks.length - 1;
+    if (atEnd && !_repeat && !_shuffle) {
       // End of the playlist: stop instead of looping forever.
       await _unload();
       notifyListeners();

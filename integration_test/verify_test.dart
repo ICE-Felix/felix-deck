@@ -43,7 +43,7 @@ void main() {
       missing('real_mix.wav');
 
   setUpAll(() async {
-    rt = await runPlayerWindow();
+    rt = await runPlayerWindow(useSavedSkin: false);
   });
 
   Future<void> waitUntil(

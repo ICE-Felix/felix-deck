@@ -18,6 +18,10 @@ abstract final class DevTools {
     'FELIX_DECK_OUTPUT_DEVICE',
   );
 
+  /// `FELIX_DECK_SKIN=/path/skin.wsz` applies that skin at start-up, as if
+  /// it had been chosen from the options menu.
+  static const String skin = String.fromEnvironment('FELIX_DECK_SKIN');
+
   /// `FELIX_DECK_OPEN_PANELS=true` opens the equalizer and playlist at
   /// start-up.
   static const bool openPanels = bool.fromEnvironment('FELIX_DECK_OPEN_PANELS');

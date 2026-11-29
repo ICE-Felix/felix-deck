@@ -20,6 +20,8 @@ abstract final class Msg {
   // Player -> panel.
   static const String state = 'state';
   static const String snapTo = 'snapTo';
+  static const String theme = 'theme';
+  static const String position = 'position';
 }
 
 /// Launch arguments that tell a panel window which panel it is.
@@ -53,6 +55,7 @@ class DeckState {
     this.isPlaying = false,
     this.eqEnabled = true,
     this.eqGainsDb = const <double>[0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    this.durationsMs = const <int>[],
   });
 
   factory DeckState.fromMessage(Map<Object?, Object?> map) => DeckState(
@@ -63,6 +66,8 @@ class DeckState {
     eqGainsDb: (map['eqGainsDb']! as List<Object?>)
         .map((value) => (value! as num).toDouble())
         .toList(growable: false),
+    durationsMs: ((map['durationsMs'] as List<Object?>?) ?? const [])
+        .cast<int>(),
   );
 
   final List<String> titles;
@@ -71,6 +76,9 @@ class DeckState {
   final bool eqEnabled;
   final List<double> eqGainsDb;
 
+  /// Length of each track in milliseconds, or -1 while unknown.
+  final List<int> durationsMs;
+
   Map<String, Object?> toMessage() => <String, Object?>{
     Msg.type: Msg.state,
     'titles': titles,
@@ -78,6 +86,7 @@ class DeckState {
     'isPlaying': isPlaying,
     'eqEnabled': eqEnabled,
     'eqGainsDb': eqGainsDb,
+    'durationsMs': durationsMs,
   };
 }
 
