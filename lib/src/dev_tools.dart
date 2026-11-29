@@ -11,6 +11,13 @@ abstract final class DevTools {
   /// start-up. The app is sandboxed, so they must be inside its container.
   static const String autoplay = String.fromEnvironment('FELIX_DECK_AUTOPLAY');
 
+  /// `FELIX_DECK_OUTPUT_DEVICE=BlackHole` plays through the first output
+  /// device whose name contains that text instead of the system default.
+  /// Useful for recording the output through a loopback device.
+  static const String outputDevice = String.fromEnvironment(
+    'FELIX_DECK_OUTPUT_DEVICE',
+  );
+
   /// `FELIX_DECK_OPEN_PANELS=true` opens the equalizer and playlist at
   /// start-up.
   static const bool openPanels = bool.fromEnvironment('FELIX_DECK_OPEN_PANELS');

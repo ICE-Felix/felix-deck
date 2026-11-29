@@ -52,6 +52,20 @@ Development switches (`--dart-define`), all off by default:
 - `FELIX_DECK_CAPTURE_DIR=/dir` — each window saves a PNG of itself (debug
   builds only).
 
+## Tests
+
+```bash
+flutter test                      # docking maths, spectrum bars, formatting
+flutter drive --driver=test_driver/integration_test.dart \
+  --target=integration_test/verify_test.dart -d macos
+```
+
+The second command runs the real app: it plays files from `demo/` in the
+app's sandbox container, measures the equalizer and volume on the live output
+spectrum, and exercises docking, undocking, magnetic snapping and roll-up
+with real windows. Tests whose audio file is missing are skipped; the file
+names are at the top of `integration_test/verify_test.dart`.
+
 ## Status
 
 Early. Known gaps: nothing is persisted between runs, there is no drag and

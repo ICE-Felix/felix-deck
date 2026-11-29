@@ -464,6 +464,9 @@ class _SpectrumBarsState extends State<SpectrumBars> {
   );
 }
 
+/// Magnitude shown as an empty bar; see [barLevels].
+const double _spectrumFloor = 0.5;
+
 /// Groups FFT bins into [bars] levels (0..1) on a roughly logarithmic
 /// frequency scale, so bass does not crowd into the first bar.
 List<double> barLevels(Float32List fft, int bars) {
@@ -489,8 +492,14 @@ List<double> barLevels(Float32List fft, int bars) {
     for (var bin = start; bin < end; bin++) {
       peak = math.max(peak, fft[bin]);
     }
-    // Lift quiet content; raw magnitudes are small for most music.
-    levels[i] = math.sqrt(peak.clamp(0.0, 1.0));
+    // The magnitudes are logarithmic: 1.0 is full scale and 12 dB is about
+    // 0.16, so the bottom half of the range is 36 dB down and below. Showing
+    // only the top half keeps ordinary music in the middle of the bars
+    // instead of pinned near the top.
+    levels[i] = ((peak - _spectrumFloor) / (1 - _spectrumFloor)).clamp(
+      0.0,
+      1.0,
+    );
   }
   return levels;
 }

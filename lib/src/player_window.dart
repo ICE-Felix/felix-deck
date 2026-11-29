@@ -15,8 +15,11 @@ const XTypeGroup audioFiles = XTypeGroup(
   extensions: <String>['mp3', 'wav', 'ogg', 'flac'],
 );
 
+/// What the player window is made of once it is running.
+typedef PlayerRuntime = ({PlayerEngine engine, PanelCoordinator panels});
+
 /// Starts the player window: the only window that owns audio.
-Future<void> runPlayerWindow() async {
+Future<PlayerRuntime> runPlayerWindow() async {
   WidgetsFlutterBinding.ensureInitialized();
   final wm = WindowManager.instance;
   await wm.ensureInitialized();
@@ -28,7 +31,7 @@ Future<void> runPlayerWindow() async {
   await wm.setSize(size);
 
   final engine = PlayerEngine();
-  await engine.init();
+  await engine.init(outputDevice: DevTools.outputDevice);
   final panels = PanelCoordinator(engine)..start();
 
   if (DevTools.autoplay.isNotEmpty) {
@@ -45,6 +48,7 @@ Future<void> runPlayerWindow() async {
     await panels.toggle(PanelKind.playlist);
   }
   DevTools.scheduleCapture('player');
+  return (engine: engine, panels: panels);
 }
 
 /// Shared MaterialApp shell for all three windows.

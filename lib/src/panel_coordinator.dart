@@ -29,6 +29,22 @@ class PanelCoordinator extends ChangeNotifier {
 
   bool isOpen(String kind) => _panels.containsKey(kind);
 
+  /// Whether the panel is open and currently docked.
+  bool isDocked(String kind) => _docked.contains(_panels[kind]);
+
+  /// Where the panel last reported itself, in global coordinates.
+  Rect? panelRect(String kind) => _panelRects[_panels[kind]];
+
+  /// Asks a panel to move, exactly as a snap does. The panel then reports its
+  /// new position, which goes through the normal docking decision. Used by
+  /// the integration tests to stand in for the user dragging a panel.
+  @visibleForTesting
+  Future<void> debugMovePanel(String kind, Offset position) async {
+    final id = _panels[kind]!;
+    final size = _panelRects[id]!.size;
+    await _send(id, rectToMessage(Msg.snapTo, position & size));
+  }
+
   void start() {
     _messagesSub = _wm.windows.messages.listen(_onMessage);
     _changesSub = _wm.windows.changes.listen(_onWindowsChanged);

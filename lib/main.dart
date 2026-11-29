@@ -2,7 +2,9 @@ import 'src/panel_windows.dart';
 import 'src/player_window.dart';
 
 /// The player window. It owns audio, the playlist and the equalizer.
-void main() => runPlayerWindow();
+Future<void> main() async {
+  await runPlayerWindow();
+}
 
 // Each panel is a separate native window with its own Flutter engine. Their
 // entrypoints have to live in this file: macOS looks an entrypoint up only in

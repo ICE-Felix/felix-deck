@@ -82,8 +82,17 @@ class PlayerEngine extends ChangeNotifier {
     eqGainsDb: List<double>.of(_eqGainsDb),
   );
 
-  Future<void> init() async {
+  /// Starts the audio engine on the system default output, or on the first
+  /// output whose name contains [outputDevice] when one is given and found.
+  Future<void> init({String outputDevice = ''}) async {
     await _soloud.init();
+    if (outputDevice.isNotEmpty) {
+      final devices = _soloud.listPlaybackDevices();
+      final match = devices.where((d) => d.name.contains(outputDevice));
+      if (match.isNotEmpty) {
+        await _soloud.changeDevice(newDevice: match.first);
+      }
+    }
     _soloud.setGlobalVolume(_volume);
     _soloud.setVisualizationEnabled(
       true,

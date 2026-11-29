@@ -100,6 +100,16 @@ void main() {
       expect(barLevels(Float32List(128), 4), [0, 0, 0, 0]);
     });
 
+    test('magnitudes at or below the display floor show as empty', () {
+      final fft = Float32List(128)..fillRange(0, 128, 0.5);
+      expect(barLevels(fft, 8), everyElement(0));
+    });
+
+    test('a magnitude halfway between floor and full scale is a half bar', () {
+      final fft = Float32List(128)..fillRange(0, 128, 0.75);
+      expect(barLevels(fft, 8), everyElement(0.5));
+    });
+
     test('a low-frequency peak lights the first bar only', () {
       final fft = Float32List(128)..[0] = 1;
       final levels = barLevels(fft, 8);
