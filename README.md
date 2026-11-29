@@ -1,0 +1,58 @@
+# Felix Deck
+
+A small desktop audio player whose player, equalizer and playlist are three
+separate native windows that dock together and move as one unit. It is a case
+study for [`icefelix_window_manager`](https://pub.dev/packages/icefelix_window_manager):
+everything window-related goes through that package.
+
+macOS only for now, because the package's multi-window support is macOS only.
+
+## What it shows
+
+| Feature | Package API |
+|---|---|
+| Frameless windows with a custom title bar you drag | `setFrameless`, `startDrag` |
+| Roll the player up into its title bar | `setSize`, `setMinSize`, `setMaxSize` |
+| Equalizer and playlist as their own windows | `windows.create` |
+| Panels dock magnetically and travel with the player | `windows.attach`, `windows.detach`, move events |
+| Panels send commands, the player sends state | `windows.send`, `windows.messages` |
+| The player learns when a panel closes | `windows.changes` |
+| Resizable playlist with a custom grip | `startResize` |
+| Always on top | `setAlwaysOnTop` |
+
+## How it is put together
+
+Each window runs its own Flutter engine, so the windows share no memory.
+
+- **The player window owns everything**: audio, playlist, equalizer settings.
+  `PlayerEngine` wraps [`flutter_soloud`](https://pub.dev/packages/flutter_soloud).
+- **Panels are thin**. They ask the player for its state, render it, and send
+  commands back (`lib/src/protocol.dart`).
+- **Docking is decided in one place**. A panel reports where it stopped moving;
+  the player works out whether that is close enough to snap
+  (`lib/src/docking.dart`) and docks or undocks it.
+
+The three entrypoints live in `lib/main.dart`, because macOS only resolves a
+window's entrypoint in the file that holds `main`.
+
+## Run it
+
+```bash
+flutter run -d macos
+```
+
+Press the eject button (or ADD in the playlist) to pick audio files: MP3, WAV,
+OGG or FLAC.
+
+Development switches (`--dart-define`), all off by default:
+
+- `FELIX_DECK_AUTOPLAY=/a.wav:/b.wav` — load and play at start-up. The app is
+  sandboxed, so the files must be inside its container.
+- `FELIX_DECK_OPEN_PANELS=true` — open the equalizer and playlist at start-up.
+- `FELIX_DECK_CAPTURE_DIR=/dir` — each window saves a PNG of itself (debug
+  builds only).
+
+## Status
+
+Early. Known gaps: nothing is persisted between runs, there is no drag and
+drop, and the look is fixed (no skins).
