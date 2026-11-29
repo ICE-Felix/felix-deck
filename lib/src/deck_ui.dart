@@ -1,4 +1,3 @@
-import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -420,8 +419,8 @@ class SpectrumBars extends StatefulWidget {
 }
 
 class _SpectrumBarsState extends State<SpectrumBars> {
-  late List<double> _levels = List<double>.filled(widget.bars, 0);
-  late List<double> _peaks = List<double>.filled(widget.bars, 0);
+  late BarMeter _meter = BarMeter(widget.bars);
+  final Stopwatch _clock = Stopwatch()..start();
 
   @override
   void initState() {
@@ -436,10 +435,7 @@ class _SpectrumBarsState extends State<SpectrumBars> {
       oldWidget.spectrum.removeListener(_onSpectrum);
       widget.spectrum.addListener(_onSpectrum);
     }
-    if (oldWidget.bars != widget.bars) {
-      _levels = List<double>.filled(widget.bars, 0);
-      _peaks = List<double>.filled(widget.bars, 0);
-    }
+    if (oldWidget.bars != widget.bars) _meter = BarMeter(widget.bars);
   }
 
   @override
@@ -449,23 +445,16 @@ class _SpectrumBarsState extends State<SpectrumBars> {
   }
 
   void _onSpectrum() {
-    final fft = widget.spectrum.value;
-    final next = barLevels(fft, widget.bars);
-    setState(() {
-      for (var i = 0; i < widget.bars; i++) {
-        // Fast attack, slow release, so the bars read as a meter.
-        _levels[i] = math.max(next[i], _levels[i] * 0.82);
-        _peaks[i] = math.max(_levels[i], _peaks[i] - 0.015);
-      }
-    });
+    final raw = barLevels(widget.spectrum.value, widget.bars);
+    setState(() => _meter.update(raw, _clock.elapsedMicroseconds / 1e6));
   }
 
   @override
   Widget build(BuildContext context) => CustomPaint(
     size: Size.infinite,
     painter: _SpectrumPainter(
-      levels: List<double>.of(_levels),
-      peaks: List<double>.of(_peaks),
+      levels: List<double>.of(_meter.levels),
+      peaks: List<double>.of(_meter.peaks),
     ),
   );
 }

@@ -4,8 +4,8 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter_soloud/flutter_soloud.dart';
 
+import 'output_analyser.dart';
 import 'protocol.dart';
-import 'spectrum.dart';
 
 /// One playlist entry.
 @immutable
@@ -35,7 +35,7 @@ class PlayerEngine extends ChangeNotifier {
   AudioSource? _source;
   SoundHandle? _handle;
   StreamSubscription<void>? _finishedSub;
-  StreamSubscription<AudioVisualizationData>? _visualizationSub;
+  StreamSubscription<Uint8List>? _tapSub;
   Timer? _positionTimer;
 
   /// Guards against a slow load finishing after a newer one was requested.
@@ -86,7 +86,10 @@ class PlayerEngine extends ChangeNotifier {
   /// Starts the audio engine on the system default output, or on the first
   /// output whose name contains [outputDevice] when one is given and found.
   Future<void> init({String outputDevice = ''}) async {
-    await _soloud.init();
+    // The mixer hands audio to the output tap once per mix quantum; 1024
+    // frames (23 ms) gives the analyser about 43 updates a second, where the
+    // default 2048 gives 21 and the bars visibly step.
+    await _soloud.init(bufferSize: 1024);
     if (outputDevice.isNotEmpty) {
       final devices = _soloud.listPlaybackDevices();
       final match = devices.where((d) => d.name.contains(outputDevice));
@@ -95,15 +98,7 @@ class PlayerEngine extends ChangeNotifier {
       }
     }
     _soloud.setGlobalVolume(_volume);
-    _soloud.setVisualizationEnabled(
-      true,
-      windowSize: spectrumWindow,
-      kind: VisualizationKind.fft,
-    );
-    _visualizationSub = _soloud.audioVisualizationEvents.listen((data) {
-      final fft = data.fftData;
-      if (fft != null) spectrum.value = fft;
-    });
+    _startOutputTap();
     _applyEqualizer();
     _positionTimer = Timer.periodic(
       const Duration(milliseconds: 200),
@@ -111,14 +106,35 @@ class PlayerEngine extends ChangeNotifier {
     );
   }
 
-  /// The audio leaving the mixer, as interleaved 32-bit float PCM at the
-  /// engine's sample rate and channel count. This is the signal the output
-  /// device receives; tests analyse it to check what the analyser shows.
-  @visibleForTesting
-  Stream<Uint8List> debugStartOutputTap() => _soloud.startMixerOutputStream();
+  /// Frames per chunk the output tap delivers; each chunk triggers one
+  /// analyser update, so about 43 a second at 44.1 kHz.
+  static const int _tapFrames = 1024;
 
+  final OutputAnalyser _analyser = OutputAnalyser();
+  final StreamController<Float32List> _outputMono =
+      StreamController<Float32List>.broadcast(sync: true);
+
+  /// Taps the audio leaving the mixer (after the equalizer and the volume,
+  /// i.e. what the output device receives) and feeds the spectrum analyser.
+  void _startOutputTap() {
+    const channels = 2;
+    _tapSub = _soloud
+        .startMixerOutputStream(
+          channels: channels,
+          notificationThresholdBytes: _tapFrames * 4 * channels,
+        )
+        .listen((chunk) {
+          final mono = interleavedToMono(chunk, channels);
+          _outputMono.add(mono);
+          _analyser.add(mono);
+          spectrum.value = _analyser.spectrum();
+        });
+  }
+
+  /// The mono signal sent to the output device, chunk by chunk as it is
+  /// mixed. Tests use it to compare the analyser with the real output.
   @visibleForTesting
-  void debugStopOutputTap() => _soloud.stopMixerOutputStream();
+  Stream<Float32List> get debugOutput => _outputMono.stream;
 
   // ---------------------------------------------------------------- playlist
 
@@ -300,7 +316,9 @@ class PlayerEngine extends ChangeNotifier {
   @override
   void dispose() {
     _positionTimer?.cancel();
-    unawaited(_visualizationSub?.cancel());
+    unawaited(_tapSub?.cancel());
+    _soloud.stopMixerOutputStream();
+    unawaited(_outputMono.close());
     unawaited(_finishedSub?.cancel());
     position.dispose();
     spectrum.dispose();

@@ -135,6 +135,8 @@ void main() {
     tester,
   ) async {
     await playOnly('tones.wav');
+    // Below full scale, so the tones do not clip at the top of the scale.
+    rt.engine.setVolume(0.4);
     final flat = List<double>.filled(eqFrequencies.length, 0);
     rt.engine.setEqualizer(enabled: true, gainsDb: flat);
     await Future<void>.delayed(const Duration(milliseconds: 600));
@@ -158,32 +160,33 @@ void main() {
       'cut=${high1.toStringAsFixed(3)}',
     );
     // The spectrum is on a logarithmic scale: a 12 dB change in level moves
-    // a bin by about 0.16 (see the volume test, which applies exactly that).
+    // a bin by 12/40 = 0.30 (see the volume test, which applies exactly that).
     expect(low0, greaterThan(0.5));
-    expect(low0 - low1, inInclusiveRange(0.11, 0.22));
+    expect(low0 - low1, inInclusiveRange(0.24, 0.36));
     expect((high1 - high0).abs(), lessThan(0.02));
     expect((low2 - low0).abs(), lessThan(0.02));
 
     rt.engine.setEqualizer(enabled: true, gainsDb: flat);
+    rt.engine.setVolume(0.8);
     await rt.engine.stop();
   }, skip: missing('tones.wav'));
 
   testWidgets('the volume control scales the output', (tester) async {
     await playOnly('tones.wav');
-    rt.engine.setVolume(0.8);
+    rt.engine.setVolume(0.4);
     await Future<void>.delayed(const Duration(milliseconds: 400));
     final loud = await magnitudeAt(1000);
-    rt.engine.setVolume(0.2);
+    rt.engine.setVolume(0.1);
     await Future<void>.delayed(const Duration(milliseconds: 400));
     final quiet = await magnitudeAt(1000);
     rt.engine.setVolume(0.8);
     // ignore: avoid_print
     print(
-      'VOLUME 1kHz: 0.8=${loud.toStringAsFixed(3)} '
-      '0.2=${quiet.toStringAsFixed(3)}',
+      'VOLUME 1kHz: 0.4=${loud.toStringAsFixed(3)} '
+      '0.1=${quiet.toStringAsFixed(3)}',
     );
-    // 0.8 -> 0.2 is a factor of four, i.e. 12 dB.
-    expect(loud - quiet, inInclusiveRange(0.11, 0.22));
+    // 0.4 -> 0.1 is a factor of four, i.e. 12 dB.
+    expect(loud - quiet, inInclusiveRange(0.24, 0.36));
     await rt.engine.stop();
   }, skip: missing('tones.wav'));
 

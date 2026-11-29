@@ -60,15 +60,19 @@ void main() {
       final bars = <({double t, List<double> levels})>[];
       double now() => watch.elapsedMicroseconds / 1e6;
 
-      void sampleBars() => bars.add((
-        t: now(),
-        levels: barLevels(rt.engine.spectrum.value, spectrumBars),
-      ));
+      // Judge what the analyser draws: the raw levels after the same
+      // falloff the widget applies.
+      final meter = BarMeter(spectrumBars);
+      void sampleBars() {
+        final t = now();
+        meter.update(barLevels(rt.engine.spectrum.value, spectrumBars), t);
+        bars.add((t: t, levels: List<double>.of(meter.levels)));
+      }
 
       await rt.engine.clearTracks();
       rt.engine.addTracks([sweepPath]);
-      final tap = rt.engine.debugStartOutputTap().listen(
-        (chunk) => pcm.add((t: now(), mono: _toMono(chunk))),
+      final tap = rt.engine.debugOutput.listen(
+        (mono) => pcm.add((t: now(), mono: mono)),
       );
       rt.engine.spectrum.addListener(sampleBars);
       watch.start();
@@ -80,7 +84,6 @@ void main() {
         Duration(milliseconds: (total * 1000).round()),
       );
       rt.engine.spectrum.removeListener(sampleBars);
-      rt.engine.debugStopOutputTap();
       await tap.cancel();
       await rt.engine.stop();
 
@@ -169,32 +172,18 @@ void main() {
             );
           }
         }
-        check(riseMs <= 150, 'took ${riseMs.toStringAsFixed(0)} ms to light');
-        check(fallMs <= 200, 'took ${fallMs.toStringAsFixed(0)} ms to go dark');
+        check(riseMs <= 120, 'took ${riseMs.toStringAsFixed(0)} ms to light');
+        check(fallMs <= 300, 'took ${fallMs.toStringAsFixed(0)} ms to go dark');
       }
 
       final rate = bars.length / (bars.last.t - bars.first.t);
       // ignore: avoid_print
       print('ANALYSER updates per second: ${rate.toStringAsFixed(1)}\n$report');
-      expect(rate, greaterThan(20), reason: 'analyser updates too rarely');
+      expect(rate, greaterThan(35), reason: 'analyser updates too rarely');
       expect(failures, isEmpty, reason: failures.join('\n'));
     },
     timeout: const Timeout(Duration(minutes: 2)),
   );
-}
-
-/// Interleaved stereo 32-bit float PCM to mono.
-Float32List _toMono(Uint8List chunk) {
-  final data = ByteData.sublistView(chunk);
-  final frames = chunk.lengthInBytes ~/ 8;
-  final mono = Float32List(frames);
-  for (var i = 0; i < frames; i++) {
-    mono[i] =
-        (data.getFloat32(i * 8, Endian.little) +
-            data.getFloat32(i * 8 + 4, Endian.little)) /
-        2;
-  }
-  return mono;
 }
 
 /// Splits the captured output into its tone bursts, by loudness.

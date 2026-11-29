@@ -133,14 +133,18 @@ void main() {
       expect(barLevels(Float32List(bins), 4), [0, 0, 0, 0]);
     });
 
-    test('magnitudes at or below the display floor show as empty', () {
-      final fft = Float32List(bins)..fillRange(0, bins, spectrumFloor);
-      expect(barLevels(fft, spectrumBars), everyElement(0));
+    test('a bar shows the strongest of its bins', () {
+      final ranges = barBinRanges(bins, spectrumBars);
+      final fft = Float32List(bins)
+        ..[ranges[5].start] = 0.2
+        ..[ranges[5].end - 1] = 0.6;
+      expect(barLevels(fft, spectrumBars)[5], closeTo(0.6, 1e-6));
     });
 
-    test('a magnitude halfway between floor and full scale is a half bar', () {
-      final fft = Float32List(bins)..fillRange(0, bins, 0.75);
-      expect(barLevels(fft, spectrumBars), everyElement(0.5));
+    test('bass bars span at least two bins', () {
+      for (final range in barBinRanges(bins, spectrumBars)) {
+        expect(range.end - range.start, greaterThanOrEqualTo(2));
+      }
     });
 
     test('a peak in one bar lights that bar only', () {
@@ -168,6 +172,47 @@ void main() {
     test('levels never leave 0..1 even for out-of-range magnitudes', () {
       final fft = Float32List(bins)..fillRange(0, bins, 7);
       expect(barLevels(fft, spectrumBars), everyElement(1));
+    });
+  });
+
+  group('BarMeter', () {
+    test('jumps up at once', () {
+      final meter = BarMeter(2)..update([0, 0], 0);
+      meter.update([0.8, 0.3], 0.01);
+      expect(meter.levels, [0.8, 0.3]);
+    });
+
+    test('falls at a fixed speed, whatever the update rate', () {
+      final coarse = BarMeter(1)
+        ..update([1], 0)
+        ..update([0], 0.1);
+      final fine = BarMeter(1)..update([1], 0);
+      for (var t = 0.01; t <= 0.1001; t += 0.01) {
+        fine.update([0], t);
+      }
+      expect(
+        coarse.levels.single,
+        closeTo(1 - BarMeter.fallPerSecond * 0.1, 1e-9),
+      );
+      expect(fine.levels.single, closeTo(coarse.levels.single, 1e-6));
+    });
+
+    test('goes dark within a quarter of a second of silence', () {
+      final meter = BarMeter(1)
+        ..update([1], 0)
+        ..update([0], 0.2);
+      expect(meter.levels.single, 0);
+    });
+
+    test('the peak holds, then falls, and never sits below the bar', () {
+      final meter = BarMeter(1)
+        ..update([1], 0)
+        ..update([0], 0.3);
+      expect(meter.peaks.single, 1);
+      meter.update([0], 0.6);
+      expect(meter.peaks.single, lessThan(1));
+      meter.update([0.9], 0.61);
+      expect(meter.peaks.single, greaterThanOrEqualTo(0.9));
     });
   });
 
