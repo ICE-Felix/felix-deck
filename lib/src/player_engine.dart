@@ -1,9 +1,12 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_soloud/flutter_soloud.dart';
 
+import 'audio_info.dart';
 import 'output_analyser.dart';
 import 'protocol.dart';
 
@@ -14,9 +17,12 @@ class Track {
 
   final String path;
 
+  /// Whether this entry is an internet address rather than a file.
+  bool get isUrl => path.startsWith('http://') || path.startsWith('https://');
+
   /// File name without directory and extension.
   String get title {
-    final name = path.split('/').last;
+    final name = Uri.decodeComponent(path.split('/').last.split('?').first);
     final dot = name.lastIndexOf('.');
     return dot > 0 ? name.substring(0, dot) : name;
   }
@@ -84,7 +90,151 @@ class PlayerEngine extends ChangeNotifier {
     durationsMs: [
       for (final track in _tracks) _durations[track.path]?.inMilliseconds ?? -1,
     ],
+    paths: _tracks.map((track) => track.path).toList(growable: false),
+    volume: _volume,
+    balance: _balance,
+    preampDb: _preampDb,
+    eqAuto: _eqAuto,
   );
+
+  // ------------------------------------------------------------ track info
+
+  /// Header facts of the current file, or null for none / an internet track.
+  AudioInfo? get currentInfo => _currentInfo;
+  AudioInfo? _currentInfo;
+
+  // ----------------------------------------------------- balance and preamp
+
+  /// Left/right balance, -1 (left) .. 1 (right).
+  double get balance => _balance;
+  double _balance = 0;
+
+  void setBalance(double value) {
+    _balance = value.clamp(-1.0, 1.0);
+    final handle = _handle;
+    if (handle != null && _soloud.getIsValidVoiceHandle(handle)) {
+      _soloud.setPan(handle, _balance);
+    }
+    notifyListeners();
+  }
+
+  /// Gain applied before the equalizer, in dB (-12 .. 12).
+  double get preampDb => _preampDb;
+  double _preampDb = 0;
+
+  void setPreamp(double db) {
+    _preampDb = db.clamp(-eqRangeDb, eqRangeDb);
+    _applyVolume();
+    notifyListeners();
+  }
+
+  void _applyVolume() =>
+      _soloud.setGlobalVolume(_volume * dbToLinearGain(_preampDb));
+
+  /// The latest samples sent to the output (mono), for the oscilloscope.
+  final ValueNotifier<Float32List> wave = ValueNotifier<Float32List>(
+    Float32List(0),
+  );
+
+  // ------------------------------------------------- equalizer auto-load
+
+  /// With AUTO on, each track remembers its own equalizer settings and gets
+  /// them back when it plays again.
+  bool get eqAuto => _eqAuto;
+  bool _eqAuto = false;
+
+  void setEqAuto(bool value) {
+    _eqAuto = value;
+    if (value) _saveAutoPreset();
+    notifyListeners();
+  }
+
+  static String get _autoPresetsPath =>
+      '${Platform.environment['HOME']}/eq_auto.json';
+
+  Map<String, Object?> _readAutoPresets() {
+    try {
+      final file = File(_autoPresetsPath);
+      if (!file.existsSync()) return {};
+      return (jsonDecode(file.readAsStringSync()) as Map)
+          .cast<String, Object?>();
+    } on Object {
+      return {};
+    }
+  }
+
+  void _saveAutoPreset() {
+    final track = currentTrack;
+    if (!_eqAuto || track == null) return;
+    final presets = _readAutoPresets()
+      ..[track.path] = <String, Object?>{
+        'enabled': _eqEnabled,
+        'gainsDb': _eqGainsDb,
+      };
+    try {
+      File(_autoPresetsPath).writeAsStringSync(jsonEncode(presets));
+    } on FileSystemException {
+      // Remembering presets is a convenience; playback goes on without it.
+    }
+  }
+
+  void _loadAutoPreset(Track track) {
+    if (!_eqAuto) return;
+    final entry = _readAutoPresets()[track.path];
+    if (entry is! Map) return;
+    final gains = (entry['gainsDb'] as List?)?.map(
+      (v) => (v as num).toDouble(),
+    );
+    if (gains == null) return;
+    setEqualizer(
+      enabled: entry['enabled'] as bool? ?? true,
+      gainsDb: gains.toList(),
+    );
+  }
+
+  // ------------------------------------------------- playlist operations
+
+  /// Removes the tracks at [indices] (any order, duplicates ignored).
+  Future<void> removeTracks(Iterable<int> indices) async {
+    final sorted = indices.toSet().toList()..sort((a, b) => b.compareTo(a));
+    for (final index in sorted) {
+      await removeTrack(index);
+    }
+  }
+
+  /// Keeps only the tracks at [indices].
+  Future<void> cropTracks(Iterable<int> indices) async {
+    final keep = indices.toSet();
+    await removeTracks([
+      for (var i = 0; i < _tracks.length; i++)
+        if (!keep.contains(i)) i,
+    ]);
+  }
+
+  /// Sorts the playlist by title; the current track stays current.
+  void sortByTitle() {
+    final current = currentTrack;
+    _tracks.sort(
+      (a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()),
+    );
+    if (current != null) _currentIndex = _tracks.indexOf(current);
+    notifyListeners();
+  }
+
+  /// Removes files that no longer exist or cannot be opened.
+  Future<void> removeMissing() async {
+    final dead = <int>[];
+    for (var i = 0; i < _tracks.length; i++) {
+      final track = _tracks[i];
+      if (track.isUrl) continue;
+      try {
+        File(track.path).openSync().closeSync();
+      } on FileSystemException {
+        dead.add(i);
+      }
+    }
+    await removeTracks(dead);
+  }
 
   /// Starts the audio engine on the system default output, or on the first
   /// output whose name contains [outputDevice] when one is given and found.
@@ -100,7 +250,7 @@ class PlayerEngine extends ChangeNotifier {
         await _soloud.changeDevice(newDevice: match.first);
       }
     }
-    _soloud.setGlobalVolume(_volume);
+    _applyVolume();
     _startOutputTap();
     _applyEqualizer();
     _positionTimer = Timer.periodic(
@@ -129,6 +279,7 @@ class PlayerEngine extends ChangeNotifier {
         .listen((chunk) {
           final mono = interleavedToMono(chunk, channels);
           _outputMono.add(mono);
+          wave.value = mono;
           _analyser.add(mono);
           spectrum.value = _analyser.spectrum();
         });
@@ -178,7 +329,9 @@ class PlayerEngine extends ChangeNotifier {
       while (true) {
         final pending = _tracks
             .map((track) => track.path)
-            .where((path) => !_durations.containsKey(path))
+            .where(
+              (path) => !_durations.containsKey(path) && !Track(path).isUrl,
+            )
             .toSet();
         if (pending.isEmpty) break;
         for (final path in pending) {
@@ -233,7 +386,10 @@ class PlayerEngine extends ChangeNotifier {
 
     final AudioSource source;
     try {
-      source = await _soloud.loadFile(_tracks[index].path, mode: LoadMode.disk);
+      final track = _tracks[index];
+      source = track.isUrl
+          ? await _soloud.loadUrl(track.path)
+          : await _soloud.loadFile(track.path, mode: LoadMode.disk);
     } on Object catch (error) {
       if (generation != _loadGeneration) return;
       _lastError = 'Cannot play ${_tracks[index].title}: $error';
@@ -249,7 +405,11 @@ class PlayerEngine extends ChangeNotifier {
     _source = source;
     _duration = _soloud.getLength(source);
     _durations[_tracks[index].path] = _duration;
-    _handle = _soloud.play(source);
+    _currentInfo = _tracks[index].isUrl
+        ? null
+        : readAudioInfo(_tracks[index].path);
+    _loadAutoPreset(_tracks[index]);
+    _handle = _soloud.play(source, pan: _balance);
     _isPlaying = true;
     _finishedSub = source.allInstancesFinished.listen((_) {
       if (generation == _loadGeneration) unawaited(_onTrackFinished());
@@ -327,7 +487,7 @@ class PlayerEngine extends ChangeNotifier {
 
   void setVolume(double value) {
     _volume = value.clamp(0.0, 1.0);
-    _soloud.setGlobalVolume(_volume);
+    _applyVolume();
     notifyListeners();
   }
 
@@ -339,6 +499,7 @@ class PlayerEngine extends ChangeNotifier {
       _eqGainsDb[i] = gainsDb[i].clamp(-eqRangeDb, eqRangeDb);
     }
     _applyEqualizer();
+    _saveAutoPreset();
     notifyListeners();
   }
 

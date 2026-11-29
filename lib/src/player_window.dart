@@ -14,6 +14,7 @@ import 'panel_coordinator.dart';
 import 'player_engine.dart';
 import 'protocol.dart';
 import 'skin/skin_main.dart';
+import 'skin/skin_panels.dart' show showTrackInfo;
 import 'skin/wsz_skin.dart';
 
 const XTypeGroup audioFiles = XTypeGroup(
@@ -139,6 +140,13 @@ class _PlayerWindowState extends State<PlayerWindow> {
 
   late WszSkin? _skin = widget.initialSkin;
 
+  @override
+  void initState() {
+    super.initState();
+    // The playlist's small eject button asks the player to open files.
+    widget.panels.onEject = () => unawaited(_openFiles());
+  }
+
   DeckLayout get _layout => widget.panels.layout;
 
   Future<void> _toggleShade() async {
@@ -150,6 +158,37 @@ class _PlayerWindowState extends State<PlayerWindow> {
     await _wm.setSize(Size(_layout.width, shaded ? rolled : full));
     await widget.panels.playerHeightChanged(delta);
   }
+
+  void _showInfo() {
+    final track = _engine.currentTrack;
+    if (track == null) return;
+    unawaited(
+      showTrackInfo(
+        context,
+        track.path,
+        track.title,
+        _engine.duration.inMilliseconds,
+      ),
+    );
+  }
+
+  /// Switches a skinned look between its natural size and double size.
+  Future<void> _toggleDoubleSize() async {
+    if (_skin == null) return;
+    final scale = widget.panels.layout.scale >= 2 ? 1.0 : 2.0;
+    widget.panels.layout = DeckLayout.forSkin(scale);
+    setState(() {});
+    await applyPlayerLayout(widget.panels.layout, shaded: _shaded);
+    await widget.panels.themeChanged();
+  }
+
+  void _showAbout() => showAboutDialog(
+    context: context,
+    applicationName: 'Felix Deck',
+    applicationLegalese:
+        'A case study for icefelix_window_manager.\n'
+        'Skins are the work of their authors.',
+  );
 
   Future<void> _showOptions(Offset globalPosition) async {
     final choice = await showMenu<String>(
@@ -263,7 +302,11 @@ class _PlayerWindowState extends State<PlayerWindow> {
                 unawaited(widget.panels.toggle(PanelKind.playlist)),
             toggleOnTop: _toggleOnTop,
             showOptions: _showOptions,
+            showInfo: _showInfo,
+            toggleDoubleSize: _toggleDoubleSize,
+            showAbout: _showAbout,
           ),
+          doubleSize: widget.panels.layout.scale >= 2,
         ),
       );
     }

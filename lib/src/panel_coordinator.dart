@@ -50,6 +50,7 @@ class PanelCoordinator extends ChangeNotifier {
       await _send(entry.value, <String, Object?>{
         Msg.type: Msg.theme,
         'skinned': skinned,
+        'scale': layout.scale,
       });
     }
     var top = player.bottom;
@@ -119,7 +120,7 @@ class PanelCoordinator extends ChangeNotifier {
         // Who to talk to, where to settle once styled, and which look.
         arguments:
             '${_wm.windows.current.value}|${rect.left}|${rect.top}|'
-            '${skinned ? 1 : 0}',
+            '${skinned ? 1 : 0}|${layout.scale}',
         bounds: WindowBounds(position: rect.topLeft, size: rect.size),
         visible: false,
       );
@@ -174,7 +175,24 @@ class PanelCoordinator extends ChangeNotifier {
   }
 
   Future<void> _onPanelMoved(WindowId id, Rect rect) async {
+    final previous = _panelRects[id];
     _panelRects[id] = rect;
+    // A docked panel that only changed height (rolled up or down) pushes or
+    // pulls the docked panels below it, like the player does.
+    if (previous != null &&
+        _docked.contains(id) &&
+        previous.topLeft == rect.topLeft &&
+        previous.height != rect.height) {
+      final delta = rect.height - previous.height;
+      for (final other in _docked) {
+        final r = _panelRects[other];
+        if (other == id || r == null || r.top < previous.bottom - 0.5) continue;
+        final moved = r.shift(Offset(0, delta));
+        _panelRects[other] = moved;
+        await _send(other, rectToMessage(Msg.snapTo, moved));
+      }
+      return;
+    }
     final anchors = <Rect>[
       _playerRect,
       for (final other in _docked)
@@ -217,6 +235,54 @@ class PanelCoordinator extends ChangeNotifier {
               .map((value) => (value! as num).toDouble())
               .toList(growable: false),
         );
+      case Msg.removeTracks:
+        await _engine.removeTracks(_indices(data));
+      case Msg.cropTracks:
+        await _engine.cropTracks(_indices(data));
+      case Msg.sortTracks:
+        _engine.sortByTitle();
+      case Msg.removeMissing:
+        await _engine.removeMissing();
+      case Msg.replaceTracks:
+        await _engine.clearTracks();
+        _engine.addTracks((data['paths']! as List<Object?>).cast<String>());
+      case Msg.setVolume:
+        _engine.setVolume((data['value']! as num).toDouble());
+      case Msg.setBalance:
+        _engine.setBalance((data['value']! as num).toDouble());
+      case Msg.setPreamp:
+        _engine.setPreamp((data['value']! as num).toDouble());
+      case Msg.setEqAuto:
+        _engine.setEqAuto(data['value']! as bool);
+      case Msg.transport:
+        await _transport(data['action']! as String);
+    }
+  }
+
+  List<int> _indices(Map<Object?, Object?> data) =>
+      (data['indices']! as List<Object?>).cast<int>();
+
+  /// Opens files for the user; set by the player window, which owns the UI.
+  VoidCallback? onEject;
+
+  Future<void> _transport(String action) async {
+    switch (action) {
+      case 'previous':
+        await _engine.previous();
+      case 'play':
+        if (_engine.isPlaying) {
+          _engine.seek(Duration.zero);
+        } else {
+          await _engine.togglePlay();
+        }
+      case 'pause':
+        if (_engine.currentTrack != null) await _engine.togglePlay();
+      case 'stop':
+        await _engine.stop();
+      case 'next':
+        await _engine.next();
+      case 'eject':
+        onEject?.call();
     }
   }
 

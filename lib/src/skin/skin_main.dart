@@ -1,4 +1,8 @@
 import 'dart:io';
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:icefelix_window_manager/icefelix_window_manager.dart';
@@ -28,6 +32,13 @@ abstract final class MainSprites {
   static const closeDown = Sprite('titlebar', 18, 9, 9, 9);
   static const clutter = Sprite('titlebar', 304, 0, 8, 43);
   static const clutterOnTop = Sprite('titlebar', 312, 55, 8, 7);
+  static const clutterOptions = Sprite('titlebar', 304, 47, 8, 8);
+  static const clutterInfo = Sprite('titlebar', 320, 62, 8, 7);
+  static const clutterDouble = Sprite('titlebar', 328, 69, 8, 8);
+  static const clutterVis = Sprite('titlebar', 336, 77, 8, 7);
+  static const shadePositionThumb = Sprite('titlebar', 20, 36, 3, 7);
+  static const shadePositionThumbLeft = Sprite('titlebar', 17, 36, 3, 7);
+  static const shadePositionThumbRight = Sprite('titlebar', 23, 36, 3, 7);
 
   static const playing = Sprite('playpaus', 0, 0, 9, 9);
   static const paused = Sprite('playpaus', 9, 0, 9, 9);
@@ -43,10 +54,14 @@ abstract final class MainSprites {
   static Sprite volumeFrame(double value) =>
       Sprite('volume', 0, (value * 27).round() * 15.0, 68, 13);
   static const balanceThumb = Sprite('balance', 15, 422, 14, 11);
-  static const balanceCentre = Sprite('balance', 9, 0, 38, 13);
+  static const balanceThumbDown = Sprite('balance', 0, 422, 14, 11);
+  static Sprite balanceFrame(double balance) =>
+      Sprite('balance', 9, (balance.abs() * 27).round() * 15.0, 38, 13);
 
-  static const mono = Sprite('monoster', 29, 12, 27, 12);
-  static const stereo = Sprite('monoster', 0, 12, 29, 12);
+  static Sprite mono({required bool on}) =>
+      Sprite('monoster', 29, on ? 0 : 12, 27, 12);
+  static Sprite stereo({required bool on}) =>
+      Sprite('monoster', 0, on ? 0 : 12, 29, 12);
 
   static const previous = Sprite('cbuttons', 0, 0, 23, 18);
   static const play = Sprite('cbuttons', 23, 0, 23, 18);
@@ -74,9 +89,15 @@ class MainWindowActions {
     required this.togglePlaylist,
     required this.toggleOnTop,
     required this.showOptions,
+    required this.showInfo,
+    required this.toggleDoubleSize,
+    required this.showAbout,
   });
 
   final VoidCallback openFiles;
+  final VoidCallback showInfo;
+  final VoidCallback toggleDoubleSize;
+  final VoidCallback showAbout;
   final VoidCallback toggleShade;
   final VoidCallback toggleEqualizer;
   final VoidCallback togglePlaylist;
@@ -95,8 +116,10 @@ class SkinMainWindow extends StatefulWidget {
     required this.onTop,
     required this.equalizerOpen,
     required this.playlistOpen,
+    this.doubleSize = true,
   });
 
+  final bool doubleSize;
   final WszSkin skin;
   final PlayerEngine engine;
   final MainWindowActions actions;
@@ -114,6 +137,10 @@ class _SkinMainWindowState extends State<SkinMainWindow> {
   ClockMode _clockMode = ClockMode.elapsed;
   double? _scrubbing;
   bool _volumeDragging = false;
+  bool _balanceDragging = false;
+  VisMode _visMode = VisMode.analyzer;
+
+  void _cycleVis() => setState(() => _visMode = _visMode.next);
   final Map<String, bool> _down = {};
 
   WszSkin get _skin => widget.skin;
@@ -220,13 +247,93 @@ class _SkinMainWindowState extends State<SkinMainWindow> {
         placed(
           127,
           4,
-          ValueListenableBuilder<Duration>(
-            valueListenable: _engine.position,
-            builder: (context, position, _) =>
-                SkinText(_skin, _clockString(position), width: 30),
+          GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () => setState(() => _clockMode = _clockMode.next),
+            child: ValueListenableBuilder<Duration>(
+              valueListenable: _engine.position,
+              builder: (context, position, _) =>
+                  SkinText(_skin, _clockString(position), width: 30),
+            ),
           ),
         ),
+        placed(
+          79,
+          5,
+          GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: _cycleVis,
+            child: SkinVisualizer(
+              skin: _skin,
+              engine: _engine,
+              mode: _visMode,
+              size: const Size(38, 5),
+            ),
+          ),
+        ),
+        // The small transport buttons drawn into the shaded title bar.
+        for (final (id, x, width, action) in [
+          ('previous', 169.0, 7.0, _engine.previous),
+          ('play', 176.0, 10.0, _play),
+          ('pause', 186.0, 9.0, _pause),
+          ('stop', 195.0, 9.0, _engine.stop),
+          ('next', 204.0, 10.0, _engine.next),
+          ('eject', 215.0, 10.0, () async => widget.actions.openFiles()),
+        ])
+          placed(
+            x,
+            2,
+            GestureDetector(
+              key: Key('skin-shade-$id'),
+              behavior: HitTestBehavior.opaque,
+              onTap: () => unawaited(action()),
+              child: SizedBox(width: width, height: 10),
+            ),
+          ),
+        placed(226, 4, _buildShadePosition()),
       ],
+    );
+  }
+
+  /// The 17-pixel seek bar of the shaded window.
+  Widget _buildShadePosition() {
+    final durationMs = _engine.duration.inMilliseconds;
+    void seekAt(double dx) {
+      if (durationMs == 0) return;
+      final v = ((dx - 1.5) / (17 - 3)).clamp(0.0, 1.0);
+      _engine.seek(Duration(milliseconds: (v * durationMs).round()));
+    }
+
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onHorizontalDragDown: (d) => seekAt(d.localPosition.dx),
+      onHorizontalDragUpdate: (d) => seekAt(d.localPosition.dx),
+      child: ValueListenableBuilder<Duration>(
+        valueListenable: _engine.position,
+        builder: (context, position, _) {
+          final v = durationMs == 0
+              ? 0.0
+              : position.inMilliseconds / durationMs;
+          final sprite = v < 0.25
+              ? MainSprites.shadePositionThumbLeft
+              : (v > 0.75
+                    ? MainSprites.shadePositionThumbRight
+                    : MainSprites.shadePositionThumb);
+          return SizedBox(
+            width: 17,
+            height: 7,
+            child: Stack(
+              children: [
+                if (durationMs > 0)
+                  Positioned(
+                    left: v * (17 - 3),
+                    child: SpriteView(_skin, sprite),
+                  ),
+              ],
+            ),
+          );
+        },
+      ),
     );
   }
 
@@ -271,30 +378,32 @@ class _SkinMainWindowState extends State<SkinMainWindow> {
           22,
           IgnorePointer(child: SpriteView(_skin, MainSprites.clutter)),
         ),
+        // Lit while on: A (always on top) and D (double size); O, I and V
+        // light while pressed.
         if (widget.onTop)
           placed(
             10,
             33,
             IgnorePointer(child: SpriteView(_skin, MainSprites.clutterOnTop)),
           ),
-        placed(
-          10,
-          25,
-          GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTapUp: (d) => widget.actions.showOptions(d.globalPosition),
-            child: const SizedBox(width: 8, height: 8),
+        if (widget.doubleSize)
+          placed(
+            10,
+            47,
+            IgnorePointer(child: SpriteView(_skin, MainSprites.clutterDouble)),
           ),
-        ),
-        placed(
-          10,
-          33,
-          GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: widget.actions.toggleOnTop,
-            child: const SizedBox(width: 8, height: 7),
-          ),
-        ),
+        for (final (id, top, _, sprite) in [
+          ('o', 25.0, 8.0, MainSprites.clutterOptions),
+          ('i', 40.0, 7.0, MainSprites.clutterInfo),
+          ('v', 55.0, 7.0, MainSprites.clutterVis),
+        ])
+          if (_down['clutter-$id'] ?? false)
+            placed(10, top, IgnorePointer(child: SpriteView(_skin, sprite))),
+        _clutterButton('o', 25, 8, onTapUp: widget.actions.showOptions),
+        _clutterButton('a', 33, 7, onTap: widget.actions.toggleOnTop),
+        _clutterButton('i', 40, 7, onTap: widget.actions.showInfo),
+        _clutterButton('d', 47, 8, onTap: widget.actions.toggleDoubleSize),
+        _clutterButton('v', 55, 7, onTap: _cycleVis),
 
         // Status and time.
         placed(
@@ -335,8 +444,11 @@ class _SkinMainWindowState extends State<SkinMainWindow> {
         placed(
           24,
           43,
-          IgnorePointer(
-            child: SkinVisualizer(skin: _skin, engine: _engine),
+          GestureDetector(
+            key: const Key('skin-vis'),
+            behavior: HitTestBehavior.opaque,
+            onTap: _cycleVis,
+            child: SkinVisualizer(skin: _skin, engine: _engine, mode: _visMode),
           ),
         ),
         placed(
@@ -345,9 +457,25 @@ class _SkinMainWindowState extends State<SkinMainWindow> {
           IgnorePointer(child: SkinMarquee(_skin, title, width: 154)),
         ),
         placed(111, 43, SkinText(_skin, _kbps(track), width: 15)),
-        placed(156, 43, SkinText(_skin, track == null ? '' : '44', width: 10)),
-        placed(212, 41, SpriteView(_skin, MainSprites.mono)),
-        placed(239, 41, SpriteView(_skin, MainSprites.stereo)),
+        placed(156, 43, SkinText(_skin, _khz(), width: 10)),
+        if (_skin.sheet('monoster') != null) ...[
+          placed(
+            212,
+            41,
+            SpriteView(
+              _skin,
+              MainSprites.mono(on: _engine.currentInfo?.isMono ?? false),
+            ),
+          ),
+          placed(
+            239,
+            41,
+            SpriteView(
+              _skin,
+              MainSprites.stereo(on: _engine.currentInfo?.isStereo ?? false),
+            ),
+          ),
+        ],
 
         // Volume and (fixed, centred) balance.
         placed(
@@ -374,10 +502,39 @@ class _SkinMainWindowState extends State<SkinMainWindow> {
             ],
           ),
         ),
-        if (_skin.sheet('balance') != null) ...[
-          placed(177, 57, SpriteView(_skin, MainSprites.balanceCentre)),
-          placed(189, 58, SpriteView(_skin, MainSprites.balanceThumb)),
-        ],
+        if (_skin.sheet('balance') != null)
+          placed(
+            177,
+            57,
+            GestureDetector(
+              key: const Key('skin-balance'),
+              onDoubleTap: () => _engine.setBalance(0),
+              child: Stack(
+                children: [
+                  SpriteView(_skin, MainSprites.balanceFrame(_engine.balance)),
+                  SkinHSlider(
+                    skin: _skin,
+                    trackWidth: 38,
+                    height: 13,
+                    thumb: MainSprites.balanceThumb,
+                    thumbPressed: MainSprites.balanceThumbDown,
+                    thumbTop: 1,
+                    value: (_engine.balance + 1) / 2,
+                    dragging: _balanceDragging,
+                    onChanged: (v) {
+                      setState(() => _balanceDragging = true);
+                      // Snap to the centre near the middle, as the classic
+                      // player does.
+                      final balance = v * 2 - 1;
+                      _engine.setBalance(balance.abs() < 0.08 ? 0 : balance);
+                    },
+                    onChangeEnd: (_) =>
+                        setState(() => _balanceDragging = false),
+                  ),
+                ],
+              ),
+            ),
+          ),
 
         placed(
           219,
@@ -413,6 +570,16 @@ class _SkinMainWindowState extends State<SkinMainWindow> {
           136,
           89,
           _button(MainSprites.eject, widget.actions.openFiles, pressedDy: 16),
+        ),
+        placed(
+          253,
+          91,
+          GestureDetector(
+            key: const Key('skin-about'),
+            behavior: HitTestBehavior.opaque,
+            onTap: widget.actions.showAbout,
+            child: const SizedBox(width: 13, height: 15),
+          ),
         ),
         placed(
           164,
@@ -481,9 +648,43 @@ class _SkinMainWindowState extends State<SkinMainWindow> {
     );
   }
 
-  /// Bit rate of the current file, estimated from its size and length.
+  /// The sample rate shown in the main window, in kHz.
+  String _khz() {
+    final rate = _engine.currentInfo?.sampleRate;
+    if (_engine.currentTrack == null || rate == null) return '';
+    return (rate / 1000).round().clamp(0, 99).toString().padLeft(2);
+  }
+
+  Widget _clutterButton(
+    String id,
+    double top,
+    double height, {
+    VoidCallback? onTap,
+    void Function(Offset globalPosition)? onTapUp,
+  }) => placed(
+    10,
+    top,
+    GestureDetector(
+      key: Key('skin-clutter-$id'),
+      behavior: HitTestBehavior.opaque,
+      onTapDown: (_) => setState(() => _down['clutter-$id'] = true),
+      onTapCancel: () => setState(() => _down['clutter-$id'] = false),
+      onTapUp: (d) {
+        setState(() => _down['clutter-$id'] = false);
+        onTapUp?.call(d.globalPosition);
+      },
+      onTap: onTap,
+      child: SizedBox(width: 8, height: height),
+    ),
+  );
+
+  /// Bit rate of the current file: from its header when stated, otherwise
+  /// estimated from its size and length.
   String _kbps(Track? track) {
     if (track == null || _engine.duration == Duration.zero) return '';
+    final stated = _engine.currentInfo?.bitrateKbps;
+    if (stated != null) return stated.clamp(0, 999).toString().padLeft(3);
+    if (track.isUrl) return '';
     try {
       final bytes = File(track.path).lengthSync();
       final kbps = bytes * 8 / _engine.duration.inMilliseconds;
@@ -569,15 +770,34 @@ class _DigitsPainter extends CustomPainter {
       old.visible != visible;
 }
 
-/// The classic 76x16 analyser: 19 bars, coloured row by row from
-/// `viscolor.txt`, with peak dots.
+/// What the visualizer shows; clicking it (or V) cycles through them.
+enum VisMode {
+  analyzer,
+  oscilloscope,
+  off;
+
+  VisMode get next => values[(index + 1) % values.length];
+}
+
+/// The classic visualizer: a 19-bar analyser coloured row by row from
+/// `viscolor.txt` with peak dots, or an oscilloscope, or nothing.
+///
+/// Drawn at [size]: 76x16 in the main window, 38x5 when it is rolled up.
 class SkinVisualizer extends StatefulWidget {
-  const SkinVisualizer({super.key, required this.skin, required this.engine});
+  const SkinVisualizer({
+    super.key,
+    required this.skin,
+    required this.engine,
+    this.mode = VisMode.analyzer,
+    this.size = const Size(76, 16),
+  });
 
   static const int bars = 19;
 
   final WszSkin skin;
   final PlayerEngine engine;
+  final VisMode mode;
+  final Size size;
 
   @override
   State<SkinVisualizer> createState() => _SkinVisualizerState();
@@ -606,49 +826,94 @@ class _SkinVisualizerState extends State<SkinVisualizer> {
 
   @override
   Widget build(BuildContext context) => CustomPaint(
-    size: const Size(76, 16),
+    size: widget.size,
     painter: _VisPainter(
-      widget.skin.visColors,
-      List<double>.of(_meter.levels),
-      List<double>.of(_meter.peaks),
+      colors: widget.skin.visColors,
+      mode: widget.mode,
+      levels: List<double>.of(_meter.levels),
+      peaks: List<double>.of(_meter.peaks),
+      wave: widget.engine.wave.value,
+      grid: widget.size.height >= 16,
     ),
   );
 }
 
 class _VisPainter extends CustomPainter {
-  _VisPainter(this.colors, this.levels, this.peaks);
+  _VisPainter({
+    required this.colors,
+    required this.mode,
+    required this.levels,
+    required this.peaks,
+    required this.wave,
+    required this.grid,
+  });
 
   final List<Color> colors;
+  final VisMode mode;
   final List<double> levels;
   final List<double> peaks;
+  final Float32List wave;
+  final bool grid;
 
   @override
   void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    final h = size.height;
     canvas.drawRect(Offset.zero & size, Paint()..color = colors[0]);
-    final dots = Paint()..color = colors[1];
-    for (var y = 1.0; y < 16; y += 2) {
-      for (var x = 1.0; x < 76; x += 2) {
-        canvas.drawRect(Rect.fromLTWH(x, y, 1, 1), dots);
+    if (grid) {
+      final dots = Paint()..color = colors[1];
+      for (var y = 1.0; y < h; y += 2) {
+        for (var x = 1.0; x < w; x += 2) {
+          canvas.drawRect(Rect.fromLTWH(x, y, 1, 1), dots);
+        }
       }
     }
-    for (var i = 0; i < levels.length; i++) {
-      final x = i * 4.0;
-      final height = (levels[i] * 16).round();
-      for (var row = 0; row < height; row++) {
-        // Row 0 is the bottom; viscolor 2 is the top colour, 17 the bottom.
-        final y = 15.0 - row;
-        canvas.drawRect(
-          Rect.fromLTWH(x, y, 3, 1),
-          Paint()..color = colors[17 - row],
-        );
-      }
-      final peak = (peaks[i] * 16).round();
-      if (peak > 0) {
-        canvas.drawRect(
-          Rect.fromLTWH(x, 16.0 - peak, 3, 1),
-          Paint()..color = colors[23],
-        );
-      }
+    switch (mode) {
+      case VisMode.off:
+        return;
+      case VisMode.analyzer:
+        final barWidth = w / levels.length; // 4 px: 3 lit and a gap
+        final rows = h.round();
+        for (var i = 0; i < levels.length; i++) {
+          final x = (i * barWidth).floorToDouble();
+          final width = math.max(1.0, barWidth - 1);
+          final height = (levels[i] * rows).round();
+          for (var row = 0; row < height; row++) {
+            // Row 0 is the bottom; viscolor 2 is the top colour, 17 the
+            // bottom, spread over however many rows there are.
+            final colorIndex = 17 - (row * 16 / rows).floor();
+            canvas.drawRect(
+              Rect.fromLTWH(x, h - 1 - row, width, 1),
+              Paint()..color = colors[colorIndex],
+            );
+          }
+          final peak = (peaks[i] * rows).round();
+          if (peak > 0 && grid) {
+            canvas.drawRect(
+              Rect.fromLTWH(x, h - peak, width, 1),
+              Paint()..color = colors[23],
+            );
+          }
+        }
+      case VisMode.oscilloscope:
+        if (wave.isEmpty) return;
+        final mid = (h / 2).floorToDouble();
+        int? previous;
+        for (var x = 0; x < w; x++) {
+          final sample = wave[(x * wave.length / w).floor()];
+          final y = (mid - sample * mid * 1.8).round().clamp(0, h.round() - 1);
+          final from = previous == null ? y : math.min(previous, y);
+          final to = previous == null ? y : math.max(previous, y);
+          for (var yy = from; yy <= to; yy++) {
+            // Colours 18..22 go from the centre line outwards.
+            final distance = ((yy - mid).abs() / math.max(1, mid) * 4).round();
+            canvas.drawRect(
+              Rect.fromLTWH(x.toDouble(), yy.toDouble(), 1, 1),
+              Paint()..color = colors[18 + distance.clamp(0, 4)],
+            );
+          }
+          previous = y;
+        }
     }
   }
 

@@ -11,6 +11,7 @@ class DeckLayout {
     required this.playlistHeight,
     required this.playlistMinHeight,
     required this.playlistMaxHeight,
+    this.scale = 1,
   });
 
   /// The built-in Felix Deck look.
@@ -24,21 +25,29 @@ class DeckLayout {
     playlistMaxHeight: 720,
   );
 
-  /// Classic skins are drawn at twice their 275-pixel width, so their pixel
-  /// art stays sharp on high-density screens.
+  /// Classic skins are drawn at twice their 275-pixel width by default, so
+  /// their pixel art stays sharp on high-density screens; the "D" button of
+  /// the main window switches between 1x and 2x.
   static const double skinScale = 2;
 
-  /// A classic skin: main and equalizer 275x116, shaded main 275x14, and a
-  /// playlist with four rows of the 29-pixel middle tile.
-  static const DeckLayout skinned = DeckLayout(
-    width: 275 * skinScale,
-    playerHeight: 116 * skinScale,
-    shadeHeight: 14 * skinScale,
-    equalizerHeight: 116 * skinScale,
-    playlistHeight: (20 + 29 * 4 + 38) * skinScale,
-    playlistMinHeight: (20 + 29 * 4 + 38) * skinScale,
-    playlistMaxHeight: (20 + 29 * 4 + 38) * skinScale,
+  /// A classic skin at the default scale.
+  static DeckLayout get skinned => forSkin(skinScale);
+
+  /// A classic skin at [scale]: main and equalizer 275x116, shaded windows
+  /// 275x14, and a playlist that grows in 29-pixel rows (four by default).
+  static DeckLayout forSkin(double scale) => DeckLayout(
+    width: 275 * scale,
+    playerHeight: 116 * scale,
+    shadeHeight: 14 * scale,
+    equalizerHeight: 116 * scale,
+    playlistHeight: playlistHeightForRows(4) * scale,
+    playlistMinHeight: playlistHeightForRows(2) * scale,
+    playlistMaxHeight: playlistHeightForRows(24) * scale,
+    scale: scale,
   );
+
+  /// Height in skin pixels of a playlist with [rows] middle tiles.
+  static double playlistHeightForRows(int rows) => 20 + 29.0 * rows + 38;
 
   final double width;
   final double playerHeight;
@@ -47,6 +56,9 @@ class DeckLayout {
   final double playlistHeight;
   final double playlistMinHeight;
   final double playlistMaxHeight;
+
+  /// Skin pixels to logical pixels; 1 for the built-in look.
+  final double scale;
 }
 
 /// The skin chosen by the user, kept as a copy inside the app's container so

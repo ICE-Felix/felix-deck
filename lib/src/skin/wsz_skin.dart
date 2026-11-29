@@ -60,6 +60,7 @@ class WszSkin {
     'nums_ex',
     'balance',
     'monoster',
+    'eq_ex',
   ];
 
   /// Largest archive accepted, compressed and in total uncompressed.

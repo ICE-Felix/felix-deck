@@ -29,6 +29,9 @@ class PanelLink extends ChangeNotifier {
   /// Whether the player asks for the classic-skin look.
   bool skinned = false;
 
+  /// Skin pixels to logical pixels when [skinned].
+  double scale = DeckLayout.skinScale;
+
   /// Playing position, as last reported by the player.
   final ValueNotifier<Duration> position = ValueNotifier<Duration>(
     Duration.zero,
@@ -88,6 +91,7 @@ class PanelLink extends ChangeNotifier {
         position.value = Duration(milliseconds: data['ms']! as int);
       case Msg.theme:
         skinned = data['skinned']! as bool;
+        scale = (data['scale'] as num?)?.toDouble() ?? scale;
         themeChanges.value++;
     }
   }
@@ -102,11 +106,23 @@ class PanelLink extends ChangeNotifier {
   }
 }
 
-/// Sizes a panel window for the current look.
-Future<void> _applyPanelLayout(String kind, {required bool skinned}) async {
+/// Sizes a panel window for the current look. [shaded] rolls it up to its
+/// title bar; [playlistHeight] keeps a resized playlist's height.
+Future<void> _applyPanelLayout(
+  String kind, {
+  required bool skinned,
+  required double scale,
+  bool shaded = false,
+  double? playlistHeight,
+}) async {
   final wm = WindowManager.instance;
-  final layout = skinned ? DeckLayout.skinned : DeckLayout.builtIn;
-  if (kind == PanelKind.equalizer) {
+  final layout = skinned ? DeckLayout.forSkin(scale) : DeckLayout.builtIn;
+  if (shaded) {
+    final size = Size(layout.width, layout.shadeHeight);
+    await wm.setMinSize(size);
+    await wm.setMaxSize(size);
+    await wm.setSize(size);
+  } else if (kind == PanelKind.equalizer) {
     final size = Size(layout.width, layout.equalizerHeight);
     await wm.setMinSize(size);
     await wm.setMaxSize(size);
@@ -114,7 +130,15 @@ Future<void> _applyPanelLayout(String kind, {required bool skinned}) async {
   } else {
     await wm.setMinSize(Size(layout.width, layout.playlistMinHeight));
     await wm.setMaxSize(Size(layout.width, layout.playlistMaxHeight));
-    await wm.setSize(Size(layout.width, layout.playlistHeight));
+    await wm.setSize(
+      Size(
+        layout.width,
+        (playlistHeight ?? layout.playlistHeight).clamp(
+          layout.playlistMinHeight,
+          layout.playlistMaxHeight,
+        ),
+      ),
+    );
   }
 }
 
@@ -136,15 +160,18 @@ Future<void> _runPanel(String kind) async {
   await wm.ensureInitialized();
   await wm.setFrameless(true);
 
-  // Arguments are "<player window id>|<x>|<y>|<1 if skinned>". Dropping the
-  // system title bar shifts the window, so it moves to its slot only after
-  // being styled.
+  // Arguments are "<player window id>|<x>|<y>|<1 if skinned>|<skin scale>".
+  // Dropping the system title bar shifts the window, so it moves to its slot
+  // only after being styled.
   final launch = wm.windows.arguments!.split('|');
   final player = WindowId(int.parse(launch[0]));
   final link = PanelLink(player)
-    ..skinned = launch.length > 3 && launch[3] == '1';
+    ..skinned = launch.length > 3 && launch[3] == '1'
+    ..scale = launch.length > 4
+        ? double.parse(launch[4])
+        : DeckLayout.skinScale;
   final skin = link.skinned ? await _loadSavedSkin() : null;
-  await _applyPanelLayout(kind, skinned: skin != null);
+  await _applyPanelLayout(kind, skinned: skin != null, scale: link.scale);
   await wm.setPosition(
     Offset(double.parse(launch[1]), double.parse(launch[2])),
   );
@@ -181,30 +208,77 @@ class PanelHost extends StatefulWidget {
 }
 
 class _PanelHostState extends State<PanelHost> {
+  final WindowManager _wm = WindowManager.instance;
   late WszSkin? _skin = widget.initialSkin;
+  bool _shaded = false;
+  StreamSubscription<WindowEvent>? _resizeSub;
+  Timer? _snapRows;
 
   PanelLink get _link => widget.link;
+  double get _scale => _link.scale;
 
   @override
   void initState() {
     super.initState();
     _link.themeChanges.addListener(_onThemeChanged);
+    // A skinned playlist grows and shrinks in whole 29-pixel rows: snap to
+    // the nearest row once the user stops resizing.
+    _resizeSub = _wm.events.listen((event) {
+      if (event is! WindowResizeEvent ||
+          _skin == null ||
+          _shaded ||
+          widget.kind != PanelKind.playlist) {
+        return;
+      }
+      _snapRows?.cancel();
+      _snapRows = Timer(const Duration(milliseconds: 250), _snapToRows);
+    });
   }
 
   @override
   void dispose() {
+    _snapRows?.cancel();
+    unawaited(_resizeSub?.cancel());
     _link.themeChanges.removeListener(_onThemeChanged);
     super.dispose();
   }
 
+  Future<void> _snapToRows() async {
+    final height = _wm.snapshot.value.bounds.size.height / _scale;
+    final rows = ((height - 58) / 29).round().clamp(2, 24);
+    final snapped = DeckLayout.playlistHeightForRows(rows) * _scale;
+    if ((snapped - height * _scale).abs() < 0.5) return;
+    await _wm.setSize(Size(275 * _scale, snapped));
+  }
+
   Future<void> _onThemeChanged() async {
     final skin = _link.skinned ? await _loadSavedSkin() : null;
-    await _applyPanelLayout(widget.kind, skinned: skin != null);
+    _shaded = false;
+    await _applyPanelLayout(widget.kind, skinned: skin != null, scale: _scale);
     if (!mounted) return;
     final previous = _skin;
     setState(() => _skin = skin);
     WidgetsBinding.instance.addPostFrameCallback((_) => previous?.dispose());
   }
+
+  Future<void> _toggleShade() async {
+    final shaded = !_shaded;
+    final keepHeight = _wm.snapshot.value.bounds.size.height;
+    setState(() => _shaded = shaded);
+    await _applyPanelLayout(
+      widget.kind,
+      skinned: true,
+      scale: _scale,
+      shaded: shaded,
+      playlistHeight: shaded ? null : _unshadedHeight,
+    );
+    if (shaded) _unshadedHeight = keepHeight;
+  }
+
+  double? _unshadedHeight;
+
+  void _send(String type, [Map<String, Object?> data = const {}]) =>
+      unawaited(_link.send(<String, Object?>{Msg.type: type, ...data}));
 
   @override
   Widget build(BuildContext context) {
@@ -215,45 +289,46 @@ class _PanelHostState extends State<PanelHost> {
           : PlaylistWindow(link: _link);
     }
     return ListenableBuilder(
-      listenable: _link,
+      listenable: Listenable.merge([_link, _wm.snapshot]),
       builder: (context, _) {
         final state = _link.state;
         if (widget.kind == PanelKind.equalizer) {
           return SkinEqualizerWindow(
             skin: skin,
             state: state,
-            onChanged: ({required enabled, required gainsDb}) =>
-                _link.send(<String, Object?>{
-                  Msg.type: Msg.setEq,
-                  'enabled': enabled,
-                  'gainsDb': gainsDb,
-                }),
+            shaded: _shaded,
+            focused: _wm.snapshot.value.isFocused,
+            onClose: _wm.close,
+            onDrag: _wm.startDrag,
+            actions: EqualizerActions(
+              setEqualizer: ({required enabled, required gainsDb}) =>
+                  _send(Msg.setEq, {'enabled': enabled, 'gainsDb': gainsDb}),
+              setPreamp: (db) => _send(Msg.setPreamp, {'value': db}),
+              setAuto: (on) => _send(Msg.setEqAuto, {'value': on}),
+              setVolume: (v) => _send(Msg.setVolume, {'value': v}),
+              setBalance: (v) => _send(Msg.setBalance, {'value': v}),
+              toggleShade: _toggleShade,
+            ),
           );
         }
+        final windowSize = _wm.snapshot.value.bounds.size;
         return ValueListenableBuilder<Duration>(
           valueListenable: _link.position,
           builder: (context, position, _) => SkinPlaylistWindow(
             skin: skin,
             state: state,
-            miniTime: state.currentIndex < 0
-                ? ''
-                : '${position.inMinutes.toString().padLeft(2)}:'
-                      '${(position.inSeconds % 60).toString().padLeft(2, '0')}',
-            size: Size(
-              DeckLayout.skinned.width / DeckLayout.skinScale,
-              DeckLayout.skinned.playlistHeight / DeckLayout.skinScale,
+            shaded: _shaded,
+            focused: _wm.snapshot.value.isFocused,
+            onClose: _wm.close,
+            onDrag: _wm.startDrag,
+            size: Size(275, windowSize.height / _scale),
+            position: position,
+            actions: PlaylistActions(
+              link: _link,
+              send: _send,
+              toggleShade: _toggleShade,
+              startResize: () => _wm.startResize(ResizeDirection.bottom),
             ),
-            onAddFiles: () => addFilesToPlaylist(_link),
-            onPlay: (index) => _link.send(<String, Object?>{
-              Msg.type: Msg.selectTrack,
-              'index': index,
-            }),
-            onRemove: (index) => _link.send(<String, Object?>{
-              Msg.type: Msg.removeTrack,
-              'index': index,
-            }),
-            onClear: () =>
-                _link.send(<String, Object?>{Msg.type: Msg.clearTracks}),
           ),
         );
       },

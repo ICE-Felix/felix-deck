@@ -16,6 +16,16 @@ abstract final class Msg {
   static const String removeTrack = 'removeTrack';
   static const String clearTracks = 'clearTracks';
   static const String setEq = 'setEq';
+  static const String removeTracks = 'removeTracks';
+  static const String cropTracks = 'cropTracks';
+  static const String sortTracks = 'sortTracks';
+  static const String removeMissing = 'removeMissing';
+  static const String transport = 'transport';
+  static const String setVolume = 'setVolume';
+  static const String setBalance = 'setBalance';
+  static const String setPreamp = 'setPreamp';
+  static const String setEqAuto = 'setEqAuto';
+  static const String replaceTracks = 'replaceTracks';
 
   // Player -> panel.
   static const String state = 'state';
@@ -56,6 +66,11 @@ class DeckState {
     this.eqEnabled = true,
     this.eqGainsDb = const <double>[0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
     this.durationsMs = const <int>[],
+    this.paths = const <String>[],
+    this.volume = 0.8,
+    this.balance = 0,
+    this.preampDb = 0,
+    this.eqAuto = false,
   });
 
   factory DeckState.fromMessage(Map<Object?, Object?> map) => DeckState(
@@ -68,6 +83,11 @@ class DeckState {
         .toList(growable: false),
     durationsMs: ((map['durationsMs'] as List<Object?>?) ?? const [])
         .cast<int>(),
+    paths: ((map['paths'] as List<Object?>?) ?? const []).cast<String>(),
+    volume: (map['volume'] as num?)?.toDouble() ?? 0.8,
+    balance: (map['balance'] as num?)?.toDouble() ?? 0,
+    preampDb: (map['preampDb'] as num?)?.toDouble() ?? 0,
+    eqAuto: map['eqAuto'] as bool? ?? false,
   );
 
   final List<String> titles;
@@ -79,6 +99,14 @@ class DeckState {
   /// Length of each track in milliseconds, or -1 while unknown.
   final List<int> durationsMs;
 
+  /// File path or address of each track.
+  final List<String> paths;
+
+  final double volume;
+  final double balance;
+  final double preampDb;
+  final bool eqAuto;
+
   Map<String, Object?> toMessage() => <String, Object?>{
     Msg.type: Msg.state,
     'titles': titles,
@@ -87,6 +115,11 @@ class DeckState {
     'eqEnabled': eqEnabled,
     'eqGainsDb': eqGainsDb,
     'durationsMs': durationsMs,
+    'paths': paths,
+    'volume': volume,
+    'balance': balance,
+    'preampDb': preampDb,
+    'eqAuto': eqAuto,
   };
 }
 

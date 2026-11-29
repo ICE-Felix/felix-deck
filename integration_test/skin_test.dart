@@ -30,7 +30,7 @@ void main() {
   final skinFile = File('$home/demo/skin_under_test.wsz');
   final music = File('$home/demo/real_mix.mp3');
   final wm = WindowManager.instance;
-  const layout = DeckLayout.skinned;
+  final layout = DeckLayout.skinned;
 
   Future<void> waitUntil(bool Function() condition, String what) async {
     final deadline = DateTime.now().add(const Duration(seconds: 6));
@@ -124,6 +124,58 @@ void main() {
       await tester.pump();
       expect(rt.engine.volume, lessThan(0.1));
 
+      // Balance (177,57, 38 wide): drag right, double-click to centre.
+      await tester.dragFrom(at(177 + 19, 57 + 6), const Offset(200, 0));
+      await tester.pump();
+      expect(rt.engine.balance, 1);
+
+      // Mono/stereo and kHz come from the file header (48 kHz stereo MP3).
+      expect(rt.engine.currentInfo!.isStereo, isTrue);
+      expect(rt.engine.currentInfo!.sampleRate, 48000);
+
+      // Clutter bar: A (always on top) toggles, V and a click on the
+      // visualizer cycle its mode without errors.
+      // The native snapshot arrives asynchronously, so wait for it.
+      await tester.tapAt(at(10 + 4, 33 + 3));
+      await waitUntil(
+        () => wm.snapshot.value.alwaysOnTop,
+        'always on top to turn on',
+      );
+      await tester.tapAt(at(10 + 4, 33 + 3));
+      await waitUntil(
+        () => !wm.snapshot.value.alwaysOnTop,
+        'always on top to turn off',
+      );
+      await tester.tapAt(at(10 + 4, 55 + 3));
+      await tester.tapAt(at(24 + 30, 43 + 8));
+      await tester.pump(const Duration(milliseconds: 200));
+
+      // D halves the size of every window and keeps them docked.
+      await tester.tapAt(at(10 + 4, 47 + 4));
+      await waitUntil(
+        () => wm.snapshot.value.bounds.size == const Size(275, 116),
+        'the player to switch to its natural size',
+      );
+      await waitUntil(
+        () =>
+            rt.panels.panelRect(PanelKind.equalizer)!.size ==
+            const Size(275, 116),
+        'the equalizer to follow',
+      );
+      final small = wm.snapshot.value.bounds;
+      expect(
+        rt.panels.panelRect(PanelKind.equalizer)!.top,
+        small.position!.dy + 116,
+      );
+      final originSmall = tester.getTopLeft(find.byType(PlayerWindow));
+      await tester.tapAt(originSmall + const Offset(10 + 4, 47 + 4));
+      await waitUntil(
+        () =>
+            wm.snapshot.value.bounds.size ==
+            Size(layout.width, layout.playerHeight),
+        'the player to switch back to double size',
+      );
+
       // Roll up: the panels follow the player's new bottom edge.
       await tester.tapAt(at(254 + 4, 3 + 4));
       await waitUntil(
@@ -136,6 +188,16 @@ void main() {
             player.position!.dy + layout.shadeHeight,
         'the equalizer to follow',
       );
+
+      // Rolled up: the small stop and play buttons work.
+      await tester.pump(const Duration(milliseconds: 300));
+      final originShaded = tester.getTopLeft(find.byType(PlayerWindow));
+      Offset shadeAt(double x, double y) =>
+          originShaded + Offset(x, y) * DeckLayout.skinScale;
+      await tester.tapAt(shadeAt(195 + 4, 2 + 5));
+      await waitUntil(() => !rt.engine.isPlaying, 'playback to stop');
+      await tester.tapAt(shadeAt(176 + 5, 2 + 5));
+      await waitUntil(() => rt.engine.isPlaying, 'playback to start');
 
       await rt.engine.stop();
     },

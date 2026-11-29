@@ -1,9 +1,15 @@
+import 'dart:async';
+import 'dart:io';
 import 'dart:math' as math;
 
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
-import 'package:icefelix_window_manager/icefelix_window_manager.dart';
+import 'package:flutter/services.dart';
 
+import '../audio_info.dart';
+import '../panel_windows.dart';
+import '../playlist_file.dart';
 import '../protocol.dart';
 import 'skin_widgets.dart';
 import 'wsz_skin.dart';
@@ -16,13 +22,29 @@ abstract final class EqSprites {
   static const titleFocused = Sprite('eqmain', 0, 134, 275, 14);
   static const close = Sprite('eqmain', 0, 116, 9, 9);
   static const closeDown = Sprite('eqmain', 0, 125, 9, 9);
+  static const shadeDownFallback = Sprite('eqmain', 254, 152, 9, 9);
   static Sprite on({required bool on, required bool down}) =>
       Sprite('eqmain', on ? (down ? 187 : 69) : (down ? 128 : 10), 119, 26, 12);
-  static const auto = Sprite('eqmain', 36, 119, 32, 12);
+  static Sprite auto({required bool on, required bool down}) =>
+      Sprite('eqmain', on ? (down ? 213 : 95) : (down ? 154 : 36), 119, 32, 12);
+  static const presets = Sprite('eqmain', 224, 164, 44, 12);
+  static const presetsDown = Sprite('eqmain', 224, 176, 44, 12);
   static const graph = Sprite('eqmain', 0, 294, 113, 19);
   static const preampLine = Sprite('eqmain', 0, 314, 113, 1);
   static const thumb = Sprite('eqmain', 0, 164, 11, 11);
   static const thumbDown = Sprite('eqmain', 0, 176, 11, 11);
+
+  // eq_ex.bmp: the rolled-up equalizer.
+  static const shadeBackground = Sprite('eq_ex', 0, 15, 275, 14);
+  static const shadeBackgroundFocused = Sprite('eq_ex', 0, 0, 275, 14);
+  static const shadeButtonDown = Sprite('eq_ex', 1, 38, 9, 9);
+  static const unshadeButtonDown = Sprite('eq_ex', 1, 47, 9, 9);
+  static const shadeClose = Sprite('eq_ex', 11, 38, 9, 9);
+  static const shadeCloseDown = Sprite('eq_ex', 11, 47, 9, 9);
+  static Sprite shadeVolumeThumb(double v) =>
+      Sprite('eq_ex', v < 1 / 3 ? 1 : (v < 2 / 3 ? 4 : 7), 30, 3, 7);
+  static Sprite shadeBalanceThumb(double b) =>
+      Sprite('eq_ex', b < -1 / 3 ? 11 : (b < 1 / 3 ? 14 : 17), 30, 3, 7);
 
   /// Background of a slider at [value] (0 = -12 dB, 1 = +12 dB): one of 28
   /// frames, 14 to a row.
@@ -42,43 +64,110 @@ abstract final class EqSprites {
       Sprite('eqmain', 115, 294 + y.toDouble(), 1, 1);
 }
 
+/// Equalizer presets, gains in dB for the ten bands (60 Hz .. 16 kHz).
+const Map<String, List<double>> eqPresets = {
+  'Flat': [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+  'Rock': [5, 3, -3, -5, -2, 2, 5, 6, 6, 6],
+  'Pop': [-1, 2, 4, 5, 3, 0, -1, -1, -1, -1],
+  'Dance': [6, 4, 1, 0, 0, -3, -4, -4, 0, 0],
+  'Techno': [5, 4, 0, -4, -3, 0, 5, 6, 6, 5],
+  'Jazz': [3, 2, 0, 2, -2, -2, 0, 2, 3, 4],
+  'Classical': [0, 0, 0, 0, 0, 0, -4, -4, -4, -6],
+  'Live': [-3, 0, 2, 3, 3, 3, 2, 1, 1, 1],
+  'Vocal': [-3, -3, -1, 2, 5, 5, 3, 0, -2, -3],
+  'Soft': [3, 1, 0, -1, 0, 3, 5, 6, 7, 8],
+  'Full bass': [7, 7, 7, 4, 1, -3, -6, -7, -8, -8],
+  'Full treble': [-8, -8, -8, -3, 2, 7, 10, 10, 10, 11],
+};
+
+/// What the equalizer window can ask the player to do.
+class EqualizerActions {
+  const EqualizerActions({
+    required this.setEqualizer,
+    required this.setPreamp,
+    required this.setAuto,
+    required this.setVolume,
+    required this.setBalance,
+    required this.toggleShade,
+  });
+
+  final void Function({required bool enabled, required List<double> gainsDb})
+  setEqualizer;
+  final ValueChanged<double> setPreamp;
+  final ValueChanged<bool> setAuto;
+  final ValueChanged<double> setVolume;
+  final ValueChanged<double> setBalance;
+  final VoidCallback toggleShade;
+}
+
 /// The equalizer window drawn from a classic skin.
 class SkinEqualizerWindow extends StatefulWidget {
   const SkinEqualizerWindow({
     super.key,
     required this.skin,
     required this.state,
-    required this.onChanged,
+    required this.actions,
+    required this.onClose,
+    required this.onDrag,
+    this.shaded = false,
+    this.focused = false,
   });
 
   final WszSkin skin;
   final DeckState state;
-  final void Function({required bool enabled, required List<double> gainsDb})
-  onChanged;
+  final EqualizerActions actions;
+  final bool shaded;
+  final bool focused;
+  final VoidCallback onClose;
+  final VoidCallback onDrag;
 
   @override
   State<SkinEqualizerWindow> createState() => _SkinEqualizerWindowState();
 }
 
 class _SkinEqualizerWindowState extends State<SkinEqualizerWindow> {
-  final WindowManager _wm = WindowManager.instance;
-  bool _onDown = false;
+  final Map<String, bool> _down = {};
+
+  /// Band being dragged: 0..9, or -1 for the preamp.
   int? _dragging;
 
   WszSkin get _skin => widget.skin;
+  DeckState get _state => widget.state;
+  bool get _canShade => _skin.sheet('eq_ex') != null;
+
+  Widget _press(
+    String id,
+    Widget Function(bool down) child,
+    VoidCallback onTap,
+  ) => GestureDetector(
+    behavior: HitTestBehavior.opaque,
+    onTapDown: (_) => setState(() => _down[id] = true),
+    onTapCancel: () => setState(() => _down[id] = false),
+    onTapUp: (_) => setState(() => _down[id] = false),
+    onTap: onTap,
+    child: child(_down[id] ?? false),
+  );
+
+  /// Slider value (0..1) under [localY] in a 63-pixel slider.
+  double _valueAt(double localY) =>
+      (1 - (localY - 5.5) / (63 - 11)).clamp(0.0, 1.0);
+
+  double _toDb(double value) => value * 2 * eqRangeDb - eqRangeDb;
 
   void _setBand(int band, double localY) {
-    // The thumb (11 px) travels the 63-pixel slider; top is +12 dB.
-    final value = (1 - (localY - 5.5) / (63 - 11)).clamp(0.0, 1.0);
-    final gains = List<double>.of(widget.state.eqGainsDb);
-    gains[band] = value * 2 * eqRangeDb - eqRangeDb;
-    widget.onChanged(enabled: widget.state.eqEnabled, gainsDb: gains);
+    final db = _toDb(_valueAt(localY));
+    if (band < 0) {
+      widget.actions.setPreamp(db);
+      return;
+    }
+    final gains = List<double>.of(_state.eqGainsDb)..[band] = db;
+    widget.actions.setEqualizer(enabled: _state.eqEnabled, gainsDb: gains);
   }
 
-  Widget _slider(int band) {
-    final value = (widget.state.eqGainsDb[band] + eqRangeDb) / (2 * eqRangeDb);
+  Widget _slider(int band, double db, Key key) {
+    final value = (db + eqRangeDb) / (2 * eqRangeDb);
     return GestureDetector(
-      key: Key('skin-eq-band-$band'),
+      key: key,
       behavior: HitTestBehavior.opaque,
       onVerticalDragDown: (d) {
         setState(() => _dragging = band);
@@ -87,6 +176,8 @@ class _SkinEqualizerWindowState extends State<SkinEqualizerWindow> {
       onVerticalDragUpdate: (d) => _setBand(band, d.localPosition.dy),
       onVerticalDragEnd: (_) => setState(() => _dragging = null),
       onVerticalDragCancel: () => setState(() => _dragging = null),
+      // Double-click a slider to centre it, as in the classic player.
+      onDoubleTap: () => _setBand(band, 5.5 + (63 - 11) / 2),
       child: SizedBox(
         width: 14,
         height: 63,
@@ -107,111 +198,277 @@ class _SkinEqualizerWindowState extends State<SkinEqualizerWindow> {
     );
   }
 
+  Future<void> _showPresets(Offset globalPosition) async {
+    final choice = await showMenu<String>(
+      context: context,
+      position: RelativeRect.fromLTRB(
+        globalPosition.dx,
+        globalPosition.dy,
+        globalPosition.dx,
+        globalPosition.dy,
+      ),
+      items: [
+        for (final name in eqPresets.keys)
+          PopupMenuItem(value: name, child: Text(name)),
+      ],
+    );
+    if (choice == null) return;
+    widget.actions.setEqualizer(
+      enabled: true,
+      gainsDb: List<double>.of(eqPresets[choice]!),
+    );
+  }
+
+  Widget _dragArea() => Positioned.fill(
+    child: GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onPanStart: (_) => widget.onDrag(),
+      onDoubleTap: _canShade ? widget.actions.toggleShade : null,
+    ),
+  );
+
   @override
   Widget build(BuildContext context) {
-    return ValueListenableBuilder<WindowSnapshot>(
-      valueListenable: _wm.snapshot,
-      builder: (context, snapshot, _) => SkinCanvas(
-        size: const Size(275, 116),
-        children: [
-          SpriteView(_skin, EqSprites.background),
-          Positioned.fill(
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onPanStart: (_) => _wm.startDrag(),
+    final focused = widget.focused;
+    if (widget.shaded) return _buildShaded(focused);
+    return SkinCanvas(
+      size: const Size(275, 116),
+      children: [
+        SpriteView(_skin, EqSprites.background),
+        _dragArea(),
+        placed(
+          0,
+          0,
+          IgnorePointer(
+            child: SpriteView(
+              _skin,
+              focused ? EqSprites.titleFocused : EqSprites.title,
             ),
           ),
+        ),
+        if (_canShade)
           placed(
-            0,
-            0,
-            IgnorePointer(
-              child: SpriteView(
-                _skin,
-                snapshot.isFocused ? EqSprites.titleFocused : EqSprites.title,
-              ),
-            ),
-          ),
-          placed(
-            264,
+            254,
             3,
-            SkinButton(
-              skin: _skin,
-              normal: EqSprites.close,
-              pressed: EqSprites.closeDown,
-              onTap: _wm.close,
+            _press(
+              'shade',
+              (down) => down
+                  ? SpriteView(_skin, EqSprites.shadeButtonDown)
+                  : const SizedBox(width: 9, height: 9),
+              widget.actions.toggleShade,
+            ),
+          )
+        else
+          placed(
+            254,
+            3,
+            IgnorePointer(
+              child: _down['shade'] ?? false
+                  ? SpriteView(_skin, EqSprites.shadeDownFallback)
+                  : const SizedBox(width: 9, height: 9),
             ),
           ),
-          placed(
-            14,
-            18,
-            GestureDetector(
-              key: const Key('skin-eq-on'),
-              behavior: HitTestBehavior.opaque,
-              onTapDown: (_) => setState(() => _onDown = true),
-              onTapCancel: () => setState(() => _onDown = false),
-              onTapUp: (_) => setState(() => _onDown = false),
-              onTap: () => widget.onChanged(
-                enabled: !widget.state.eqEnabled,
-                gainsDb: widget.state.eqGainsDb,
+        placed(
+          264,
+          3,
+          SkinButton(
+            skin: _skin,
+            normal: EqSprites.close,
+            pressed: EqSprites.closeDown,
+            onTap: widget.onClose,
+          ),
+        ),
+        placed(
+          14,
+          18,
+          KeyedSubtree(
+            key: const Key('skin-eq-on'),
+            child: _press(
+              'on',
+              (down) => SpriteView(
+                _skin,
+                EqSprites.on(on: _state.eqEnabled, down: down),
               ),
+              () => widget.actions.setEqualizer(
+                enabled: !_state.eqEnabled,
+                gainsDb: _state.eqGainsDb,
+              ),
+            ),
+          ),
+        ),
+        placed(
+          40,
+          18,
+          KeyedSubtree(
+            key: const Key('skin-eq-auto'),
+            child: _press(
+              'auto',
+              (down) => SpriteView(
+                _skin,
+                EqSprites.auto(on: _state.eqAuto, down: down),
+              ),
+              () => widget.actions.setAuto(!_state.eqAuto),
+            ),
+          ),
+        ),
+        placed(
+          217,
+          18,
+          Builder(
+            builder: (context) => GestureDetector(
+              key: const Key('skin-eq-presets'),
+              behavior: HitTestBehavior.opaque,
+              onTapDown: (_) => setState(() => _down['presets'] = true),
+              onTapCancel: () => setState(() => _down['presets'] = false),
+              onTapUp: (d) {
+                setState(() => _down['presets'] = false);
+                unawaited(_showPresets(d.globalPosition));
+              },
               child: SpriteView(
                 _skin,
-                EqSprites.on(on: widget.state.eqEnabled, down: _onDown),
+                _down['presets'] ?? false
+                    ? EqSprites.presetsDown
+                    : EqSprites.presets,
               ),
             ),
           ),
-          placed(40, 18, SpriteView(_skin, EqSprites.auto)),
-          placed(
-            86,
-            17,
-            IgnorePointer(
-              child: CustomPaint(
-                size: const Size(113, 19),
-                painter: _GraphPainter(_skin, widget.state.eqGainsDb),
-              ),
+        ),
+        placed(
+          86,
+          17,
+          IgnorePointer(
+            child: CustomPaint(
+              size: const Size(113, 19),
+              painter: _GraphPainter(_skin, _state.eqGainsDb, _state.preampDb),
             ),
           ),
-          // Preamp: the engine has none, so it stays at 0 dB.
+        ),
+        placed(
+          21,
+          38,
+          _slider(-1, _state.preampDb, const Key('skin-eq-preamp')),
+        ),
+        for (var band = 0; band < eqFrequencies.length; band++)
           placed(
-            21,
+            78 + band * 18.0,
             38,
-            IgnorePointer(
-              child: SizedBox(
-                width: 14,
-                height: 63,
-                child: Stack(
-                  children: [
-                    SpriteView(_skin, EqSprites.sliderFrame(0.5)),
-                    Positioned(
-                      left: 1,
-                      top: 0.5 * (63 - 11),
-                      child: SpriteView(_skin, EqSprites.thumb),
+            _slider(band, _state.eqGainsDb[band], Key('skin-eq-band-$band')),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildShaded(bool focused) {
+    double volumeAt(double dx) => ((dx - 1.5) / (97 - 3)).clamp(0.0, 1.0);
+    double balanceAt(double dx) =>
+        (((dx - 1.5) / (43 - 3)).clamp(0.0, 1.0)) * 2 - 1;
+    return SkinCanvas(
+      size: const Size(275, 14),
+      children: [
+        SpriteView(
+          _skin,
+          focused
+              ? EqSprites.shadeBackgroundFocused
+              : EqSprites.shadeBackground,
+        ),
+        _dragArea(),
+        placed(
+          61,
+          4,
+          GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onHorizontalDragDown: (d) =>
+                widget.actions.setVolume(volumeAt(d.localPosition.dx)),
+            onHorizontalDragUpdate: (d) =>
+                widget.actions.setVolume(volumeAt(d.localPosition.dx)),
+            child: SizedBox(
+              width: 97,
+              height: 7,
+              child: Stack(
+                children: [
+                  Positioned(
+                    left: _state.volume * (97 - 3),
+                    child: SpriteView(
+                      _skin,
+                      EqSprites.shadeVolumeThumb(_state.volume),
                     ),
-                  ],
-                ),
+                  ),
+                ],
               ),
             ),
           ),
-          for (var band = 0; band < eqFrequencies.length; band++)
-            placed(78 + band * 18.0, 38, _slider(band)),
-        ],
-      ),
+        ),
+        placed(
+          164,
+          4,
+          GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onHorizontalDragDown: (d) =>
+                widget.actions.setBalance(balanceAt(d.localPosition.dx)),
+            onHorizontalDragUpdate: (d) =>
+                widget.actions.setBalance(balanceAt(d.localPosition.dx)),
+            onDoubleTap: () => widget.actions.setBalance(0),
+            child: SizedBox(
+              width: 43,
+              height: 7,
+              child: Stack(
+                children: [
+                  Positioned(
+                    left: (_state.balance + 1) / 2 * (43 - 3),
+                    child: SpriteView(
+                      _skin,
+                      EqSprites.shadeBalanceThumb(_state.balance),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+        placed(
+          254,
+          3,
+          _press(
+            'unshade',
+            (down) => down
+                ? SpriteView(_skin, EqSprites.unshadeButtonDown)
+                : const SizedBox(width: 9, height: 9),
+            widget.actions.toggleShade,
+          ),
+        ),
+        placed(
+          264,
+          3,
+          SkinButton(
+            skin: _skin,
+            normal: EqSprites.shadeClose,
+            pressed: EqSprites.shadeCloseDown,
+            onTap: widget.onClose,
+          ),
+        ),
+      ],
     );
   }
 }
 
 /// The response curve above the sliders, coloured from the skin's strip.
 class _GraphPainter extends CustomPainter {
-  _GraphPainter(this.skin, this.gainsDb);
+  _GraphPainter(this.skin, this.gainsDb, this.preampDb);
 
   final WszSkin skin;
   final List<double> gainsDb;
+  final double preampDb;
 
   @override
   void paint(Canvas canvas, Size size) {
     paintSprite(canvas, skin, EqSprites.graph, Offset.zero);
-    paintSprite(canvas, skin, EqSprites.preampLine, const Offset(0, 9));
     int rowFor(double db) => (9 - db / eqRangeDb * 9).round().clamp(0, 18);
+    paintSprite(
+      canvas,
+      skin,
+      EqSprites.preampLine,
+      Offset(0, rowFor(preampDb).toDouble()),
+    );
     // Bands sit at even spacing across the 113-pixel graph, from x = 2.
     const first = 2.0;
     const last = 110.0;
@@ -260,12 +517,84 @@ abstract final class PlaylistSprites {
   static const scrollThumb = Sprite('pledit', 52, 53, 8, 18);
   static const scrollThumbDown = Sprite('pledit', 61, 53, 8, 18);
   static const closeDown = Sprite('pledit', 52, 42, 9, 9);
-  static const addFile = Sprite('pledit', 0, 149, 22, 18);
-  static const addFileDown = Sprite('pledit', 23, 149, 22, 18);
-  static const removeSelected = Sprite('pledit', 54, 149, 22, 18);
-  static const removeSelectedDown = Sprite('pledit', 77, 149, 22, 18);
-  static const removeAll = Sprite('pledit', 54, 111, 22, 18);
-  static const removeAllDown = Sprite('pledit', 77, 111, 22, 18);
+  static const shadeDown = Sprite('pledit', 62, 42, 9, 9);
+  static const unshadeDown = Sprite('pledit', 150, 42, 9, 9);
+  static const shadeLeft = Sprite('pledit', 72, 42, 25, 14);
+  static const shadeTile = Sprite('pledit', 72, 57, 25, 14);
+  static const shadeRight = Sprite('pledit', 99, 57, 50, 14);
+  static const shadeRightFocused = Sprite('pledit', 99, 42, 50, 14);
+}
+
+/// One entry of a playlist button menu: a sprite pair and what it does.
+class _MenuItem {
+  const _MenuItem(this.normal, this.id);
+
+  final Sprite normal;
+  final String id;
+
+  Sprite get selected => normal.shift(23, 0);
+}
+
+/// The five menus along the bottom of the playlist, entries top to bottom.
+/// Each opens upwards from its button, with its bar to the left.
+const Map<String, (Sprite bar, List<_MenuItem> items)> _menus = {
+  'add': (
+    Sprite('pledit', 48, 111, 3, 54),
+    [
+      _MenuItem(Sprite('pledit', 0, 111, 22, 18), 'addUrl'),
+      _MenuItem(Sprite('pledit', 0, 130, 22, 18), 'addDir'),
+      _MenuItem(Sprite('pledit', 0, 149, 22, 18), 'addFile'),
+    ],
+  ),
+  'remove': (
+    Sprite('pledit', 100, 111, 3, 72),
+    [
+      _MenuItem(Sprite('pledit', 54, 111, 22, 18), 'removeAll'),
+      _MenuItem(Sprite('pledit', 54, 130, 22, 18), 'crop'),
+      _MenuItem(Sprite('pledit', 54, 149, 22, 18), 'removeSelected'),
+      _MenuItem(Sprite('pledit', 54, 168, 22, 18), 'removeMissing'),
+    ],
+  ),
+  'select': (
+    Sprite('pledit', 150, 111, 3, 54),
+    [
+      _MenuItem(Sprite('pledit', 104, 111, 22, 18), 'invert'),
+      _MenuItem(Sprite('pledit', 104, 130, 22, 18), 'selectNone'),
+      _MenuItem(Sprite('pledit', 104, 149, 22, 18), 'selectAll'),
+    ],
+  ),
+  'misc': (
+    Sprite('pledit', 200, 111, 3, 54),
+    [
+      _MenuItem(Sprite('pledit', 154, 111, 22, 18), 'sort'),
+      _MenuItem(Sprite('pledit', 154, 130, 22, 18), 'info'),
+      _MenuItem(Sprite('pledit', 154, 149, 22, 18), 'randomize'),
+    ],
+  ),
+  'list': (
+    Sprite('pledit', 250, 111, 3, 54),
+    [
+      _MenuItem(Sprite('pledit', 204, 111, 22, 18), 'newList'),
+      _MenuItem(Sprite('pledit', 204, 130, 22, 18), 'saveList'),
+      _MenuItem(Sprite('pledit', 204, 149, 22, 18), 'loadList'),
+    ],
+  ),
+};
+
+/// What the playlist window can ask for: commands to the player and the file
+/// dialogs it runs itself.
+class PlaylistActions {
+  PlaylistActions({
+    required this.link,
+    required this.send,
+    required this.toggleShade,
+    required this.startResize,
+  });
+
+  final PanelLink link;
+  final void Function(String type, [Map<String, Object?> data]) send;
+  final VoidCallback toggleShade;
+  final VoidCallback startResize;
 }
 
 /// The playlist window drawn from a classic skin.
@@ -275,25 +604,26 @@ class SkinPlaylistWindow extends StatefulWidget {
     required this.skin,
     required this.state,
     required this.size,
-    required this.onAddFiles,
-    required this.onPlay,
-    required this.onRemove,
-    required this.onClear,
-    this.miniTime = '',
+    required this.actions,
+    required this.onClose,
+    required this.onDrag,
+    this.position = Duration.zero,
+    this.shaded = false,
+    this.focused = false,
   });
 
-  /// Current position, shown in the small display at the bottom right.
-  final String miniTime;
+  final bool focused;
+  final VoidCallback onClose;
+  final VoidCallback onDrag;
 
   final WszSkin skin;
   final DeckState state;
 
   /// Size of the window in skin pixels.
   final Size size;
-  final VoidCallback onAddFiles;
-  final ValueChanged<int> onPlay;
-  final ValueChanged<int> onRemove;
-  final VoidCallback onClear;
+  final PlaylistActions actions;
+  final Duration position;
+  final bool shaded;
 
   @override
   State<SkinPlaylistWindow> createState() => _SkinPlaylistWindowState();
@@ -302,60 +632,299 @@ class SkinPlaylistWindow extends StatefulWidget {
 class _SkinPlaylistWindowState extends State<SkinPlaylistWindow> {
   static const double _rowHeight = 13;
 
-  final WindowManager _wm = WindowManager.instance;
-  int? _selected;
+  final FocusNode _focus = FocusNode(debugLabel: 'playlist');
+  final Map<String, bool> _down = {};
+  final Set<int> _selected = {};
+  int? _anchor;
   double _scroll = 0;
-  bool _closeDown = false;
+  String? _openMenu;
+  String? _hoverItem;
 
   WszSkin get _skin => widget.skin;
+  DeckState get _state => widget.state;
   Size get _size => widget.size;
   Rect get _listArea =>
       Rect.fromLTRB(12, 20, _size.width - 20, _size.height - 38);
 
   double get _maxScroll =>
-      math.max(0, widget.state.titles.length * _rowHeight - _listArea.height);
+      math.max(0, _state.titles.length * _rowHeight - _listArea.height);
+
+  @override
+  void dispose() {
+    _focus.dispose();
+    super.dispose();
+  }
+
+  @override
+  void didUpdateWidget(SkinPlaylistWindow old) {
+    super.didUpdateWidget(old);
+    final count = _state.titles.length;
+    _selected.removeWhere((i) => i >= count);
+    _scroll = _scroll.clamp(0.0, _maxScroll);
+  }
 
   void _scrollBy(double dy) =>
       setState(() => _scroll = (_scroll + dy).clamp(0.0, _maxScroll));
 
   int? _rowAt(Offset local) {
     final index = ((local.dy + _scroll) / _rowHeight).floor();
-    return index >= 0 && index < widget.state.titles.length ? index : null;
+    return index >= 0 && index < _state.titles.length ? index : null;
   }
 
-  @override
-  void didUpdateWidget(SkinPlaylistWindow old) {
-    super.didUpdateWidget(old);
-    final count = widget.state.titles.length;
-    if (_selected != null && _selected! >= count) _selected = null;
-    _scroll = _scroll.clamp(0.0, _maxScroll);
+  /// Modifier keys held when the pointer went down. The tap itself is only
+  /// reported after the double-click timeout, when the user may already have
+  /// let go of Shift or Command.
+  bool _shiftAtDown = false;
+  bool _toggleAtDown = false;
+
+  void _rememberModifiers() {
+    final keys = HardwareKeyboard.instance;
+    _shiftAtDown = keys.isShiftPressed;
+    _toggleAtDown = keys.isMetaPressed || keys.isControlPressed;
   }
+
+  void _click(int? row) {
+    _focus.requestFocus();
+    setState(() {
+      if (row == null) {
+        _selected.clear();
+        return;
+      }
+      if (_shiftAtDown && _anchor != null) {
+        final from = math.min(_anchor!, row);
+        final to = math.max(_anchor!, row);
+        _selected
+          ..clear()
+          ..addAll([for (var i = from; i <= to; i++) i]);
+      } else if (_toggleAtDown) {
+        if (!_selected.remove(row)) _selected.add(row);
+        _anchor = row;
+      } else {
+        _selected
+          ..clear()
+          ..add(row);
+        _anchor = row;
+      }
+    });
+  }
+
+  List<int> get _sortedSelection => _selected.toList()..sort();
+
+  // ------------------------------------------------------------ actions
+
+  Future<void> _run(String id) async {
+    final send = widget.actions.send;
+    final count = _state.titles.length;
+    switch (id) {
+      case 'addFile':
+        await addFilesToPlaylist(widget.actions.link);
+      case 'addDir':
+        await _addDirectory();
+      case 'addUrl':
+        await _addUrl();
+      case 'removeAll' || 'newList':
+        send(Msg.clearTracks);
+        setState(_selected.clear);
+      case 'crop':
+        send(Msg.cropTracks, {'indices': _sortedSelection});
+        setState(_selected.clear);
+      case 'removeSelected':
+        send(Msg.removeTracks, {'indices': _sortedSelection});
+        setState(_selected.clear);
+      case 'removeMissing':
+        send(Msg.removeMissing);
+      case 'invert':
+        setState(() {
+          final inverted = {
+            for (var i = 0; i < count; i++)
+              if (!_selected.contains(i)) i,
+          };
+          _selected
+            ..clear()
+            ..addAll(inverted);
+        });
+      case 'selectNone':
+        setState(_selected.clear);
+      case 'selectAll':
+        setState(() => _selected.addAll([for (var i = 0; i < count; i++) i]));
+      case 'sort':
+        send(Msg.sortTracks);
+      case 'randomize':
+        final paths = List<String>.of(_state.paths)..shuffle();
+        send(Msg.replaceTracks, {'paths': paths});
+      case 'info':
+        final index = _selected.isEmpty
+            ? _state.currentIndex
+            : _sortedSelection.first;
+        if (index >= 0 && index < _state.paths.length) {
+          await showTrackInfo(
+            context,
+            _state.paths[index],
+            _state.titles[index],
+            index < _state.durationsMs.length ? _state.durationsMs[index] : -1,
+          );
+        }
+      case 'saveList':
+        await _saveList();
+      case 'loadList':
+        await _loadList();
+    }
+  }
+
+  Future<void> _addDirectory() async {
+    final directory = await getDirectoryPath();
+    if (directory == null) return;
+    final paths = audioFilesIn(Directory(directory));
+    if (paths.isEmpty) return;
+    widget.actions.send(Msg.addTracks, {'paths': paths});
+  }
+
+  Future<void> _addUrl() async {
+    final controller = TextEditingController(text: 'https://');
+    final url = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Add an internet address'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          decoration: const InputDecoration(
+            hintText: 'https://example.com/song.mp3',
+          ),
+          onSubmitted: (value) => Navigator.of(context).pop(value),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(controller.text),
+            child: const Text('Add'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    final uri = Uri.tryParse(url?.trim() ?? '');
+    if (uri == null || !(uri.isScheme('http') || uri.isScheme('https'))) {
+      return;
+    }
+    widget.actions.send(Msg.addTracks, {
+      'paths': [uri.toString()],
+    });
+  }
+
+  Future<void> _saveList() async {
+    final location = await getSaveLocation(
+      suggestedName: 'playlist.m3u',
+      acceptedTypeGroups: const [m3uFiles],
+    );
+    if (location == null) return;
+    final text = writeM3u(_state.paths, _state.titles, _state.durationsMs);
+    await File(location.path).writeAsString(text);
+  }
+
+  Future<void> _loadList() async {
+    final file = await openFile(acceptedTypeGroups: const [m3uFiles]);
+    if (file == null) return;
+    final paths = parseM3u(
+      await file.readAsString(),
+      baseDir: File(file.path).parent.path,
+    );
+    if (paths.isEmpty) return;
+    // The sandbox only lets the app read files the user picked. Ask once for
+    // the folder that holds the list's files when some cannot be opened.
+    final blocked = paths.where((p) => !p.startsWith('http') && !canOpen(p));
+    if (blocked.isNotEmpty && mounted) {
+      final folder = commonFolder(blocked);
+      await showDialog<void>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Allow access to the songs'),
+          content: Text(
+            'Felix Deck needs permission to read the folder with the songs '
+            'of this list:\n$folder',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('Choose folder'),
+            ),
+          ],
+        ),
+      );
+      await getDirectoryPath(initialDirectory: folder);
+    }
+    widget.actions.send(Msg.replaceTracks, {'paths': paths});
+  }
+
+  // ------------------------------------------------------------- build
+
+  KeyEventResult _onKey(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    final key = event.logicalKey;
+    final keys = HardwareKeyboard.instance;
+    if (key == LogicalKeyboardKey.delete ||
+        key == LogicalKeyboardKey.backspace) {
+      unawaited(_run('removeSelected'));
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.enter && _selected.isNotEmpty) {
+      widget.actions.send(Msg.selectTrack, {'index': _sortedSelection.first});
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.keyA &&
+        (keys.isMetaPressed || keys.isControlPressed)) {
+      unawaited(_run('selectAll'));
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  Widget _press(
+    String id,
+    Widget Function(bool down) child,
+    VoidCallback onTap,
+  ) => GestureDetector(
+    behavior: HitTestBehavior.opaque,
+    onTapDown: (_) => setState(() => _down[id] = true),
+    onTapCancel: () => setState(() => _down[id] = false),
+    onTapUp: (_) => setState(() => _down[id] = false),
+    onTap: onTap,
+    child: child(_down[id] ?? false),
+  );
 
   @override
   Widget build(BuildContext context) {
+    final focused = widget.focused;
+    if (widget.shaded) return _buildShaded(focused);
     final area = _listArea;
-    return ValueListenableBuilder<WindowSnapshot>(
-      valueListenable: _wm.snapshot,
-      builder: (context, snapshot, _) => SkinCanvas(
+    final w = _size.width;
+    final h = _size.height;
+    return Focus(
+      focusNode: _focus,
+      autofocus: true,
+      onKeyEvent: _onKey,
+      child: SkinCanvas(
         size: _size,
         children: [
           Positioned.fill(
             child: CustomPaint(
-              painter: _PlaylistFramePainter(
-                _skin,
-                focused: snapshot.isFocused,
-              ),
+              painter: _PlaylistFramePainter(_skin, focused: focused),
             ),
           ),
           Positioned.fill(
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
-              onPanStart: (_) => _wm.startDrag(),
+              onPanStart: (_) => widget.onDrag(),
+              onDoubleTap: widget.actions.toggleShade,
             ),
           ),
           Positioned.fromRect(
             rect: area,
             child: Listener(
+              onPointerDown: (_) => _rememberModifiers(),
               onPointerSignal: (event) {
                 if (event is PointerScrollEvent) {
                   _scrollBy(event.scrollDelta.dy);
@@ -364,11 +933,12 @@ class _SkinPlaylistWindowState extends State<SkinPlaylistWindow> {
               child: GestureDetector(
                 key: const Key('skin-playlist-list'),
                 behavior: HitTestBehavior.opaque,
-                onTapUp: (d) =>
-                    setState(() => _selected = _rowAt(d.localPosition)),
+                onTapUp: (d) => _click(_rowAt(d.localPosition)),
                 onDoubleTapDown: (d) {
                   final row = _rowAt(d.localPosition);
-                  if (row != null) widget.onPlay(row);
+                  if (row != null) {
+                    widget.actions.send(Msg.selectTrack, {'index': row});
+                  }
                 },
                 onDoubleTap: () {},
                 onVerticalDragUpdate: (d) => _scrollBy(-d.delta.dy),
@@ -376,8 +946,8 @@ class _SkinPlaylistWindowState extends State<SkinPlaylistWindow> {
                   size: area.size,
                   painter: _PlaylistRowsPainter(
                     colors: _skin.playlistColors,
-                    state: widget.state,
-                    selected: _selected,
+                    state: _state,
+                    selected: Set<int>.of(_selected),
                     scroll: _scroll,
                     rowHeight: _rowHeight,
                   ),
@@ -385,96 +955,308 @@ class _SkinPlaylistWindowState extends State<SkinPlaylistWindow> {
               ),
             ),
           ),
-          // Scroll thumb in the right edge's groove.
+          // Scroll thumb in the right edge's groove: drag it to scroll.
           placed(
-            _size.width - 15,
+            w - 15,
             area.top +
                 (_maxScroll == 0 ? 0 : _scroll / _maxScroll) *
                     (area.height - 18),
-            IgnorePointer(
-              child: SpriteView(_skin, PlaylistSprites.scrollThumb),
-            ),
-          ),
-          // Close.
-          placed(
-            _size.width - 11,
-            3,
             GestureDetector(
               behavior: HitTestBehavior.opaque,
-              onTapDown: (_) => setState(() => _closeDown = true),
-              onTapCancel: () => setState(() => _closeDown = false),
-              onTapUp: (_) => setState(() => _closeDown = false),
-              onTap: _wm.close,
-              child: _closeDown
+              onVerticalDragStart: (_) => setState(() => _down['thumb'] = true),
+              onVerticalDragUpdate: (d) => _scrollBy(
+                d.delta.dy * (_maxScroll / math.max(1, area.height - 18)),
+              ),
+              onVerticalDragEnd: (_) => setState(() => _down['thumb'] = false),
+              child: SpriteView(
+                _skin,
+                _down['thumb'] ?? false
+                    ? PlaylistSprites.scrollThumbDown
+                    : PlaylistSprites.scrollThumb,
+              ),
+            ),
+          ),
+          placed(
+            w - 21,
+            3,
+            _press(
+              'shade',
+              (down) => down
+                  ? SpriteView(_skin, PlaylistSprites.shadeDown)
+                  : const SizedBox(width: 9, height: 9),
+              widget.actions.toggleShade,
+            ),
+          ),
+          placed(
+            w - 11,
+            3,
+            _press(
+              'close',
+              (down) => down
                   ? SpriteView(_skin, PlaylistSprites.closeDown)
                   : const SizedBox(width: 9, height: 9),
+              widget.onClose,
             ),
           ),
-          // ADD adds files; REM removes the selected track, or all of them
-          // when none is selected. The other menus have no actions here.
+          // Menu buttons along the bottom.
+          for (final (menu, x) in [
+            ('add', 14.0),
+            ('remove', 43.0),
+            ('select', 72.0),
+            ('misc', 101.0),
+            ('list', w - 44),
+          ])
+            placed(
+              x,
+              h - 30,
+              GestureDetector(
+                key: Key('skin-playlist-$menu'),
+                behavior: HitTestBehavior.opaque,
+                onTap: () =>
+                    setState(() => _openMenu = _openMenu == menu ? null : menu),
+                child: const SizedBox(width: 22, height: 18),
+              ),
+            ),
+          // Running time and the small transport and position display.
           placed(
-            14,
-            _size.height - 30,
-            SkinButton(
-              key: const Key('skin-playlist-add'),
-              skin: _skin,
-              normal: PlaylistSprites.addFile,
-              pressed: PlaylistSprites.addFileDown,
-              onTap: widget.onAddFiles,
+            w - 150 + 7,
+            h - 38 + 10,
+            IgnorePointer(child: SkinText(_skin, _runningTime(), width: 70)),
+          ),
+          for (final (i, action) in [
+            'previous',
+            'play',
+            'pause',
+            'stop',
+            'next',
+            'eject',
+          ].indexed)
+            placed(
+              w - 150 + 3 + i * 10.0,
+              h - 38 + 22,
+              GestureDetector(
+                key: Key('skin-playlist-$action'),
+                behavior: HitTestBehavior.opaque,
+                onTap: () =>
+                    widget.actions.send(Msg.transport, {'action': action}),
+                child: const SizedBox(width: 10, height: 10),
+              ),
+            ),
+          placed(
+            w - 150 + 66,
+            h - 38 + 23,
+            IgnorePointer(child: SkinText(_skin, _miniTime(), width: 25)),
+          ),
+          // Bottom-right corner: drag to make the list taller or shorter.
+          placed(
+            w - 20,
+            h - 20,
+            MouseRegion(
+              cursor: SystemMouseCursors.resizeUpDown,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onPanStart: (_) => widget.actions.startResize(),
+                child: const SizedBox(width: 20, height: 20),
+              ),
             ),
           ),
-          placed(
-            43,
-            _size.height - 30,
-            SkinButton(
-              skin: _skin,
-              normal: _selected == null
-                  ? PlaylistSprites.removeAll
-                  : PlaylistSprites.removeSelected,
-              pressed: _selected == null
-                  ? PlaylistSprites.removeAllDown
-                  : PlaylistSprites.removeSelectedDown,
-              onTap: () {
-                final selected = _selected;
-                if (selected == null) {
-                  widget.onClear();
-                } else {
-                  widget.onRemove(selected);
-                  setState(() => _selected = null);
-                }
-              },
-            ),
-          ),
-          placed(
-            _size.width - 150 + 7,
-            _size.height - 38 + 10,
-            SkinText(_skin, _runningTime(), width: 70),
-          ),
-          placed(
-            _size.width - 150 + 66,
-            _size.height - 38 + 23,
-            SkinText(_skin, widget.miniTime, width: 25),
-          ),
+          if (_openMenu != null) ..._buildMenu(_openMenu!),
         ],
       ),
     );
   }
 
+  List<Widget> _buildMenu(String menu) {
+    final (bar, items) = _menus[menu]!;
+    final x = switch (menu) {
+      'add' => 14.0,
+      'remove' => 43.0,
+      'select' => 72.0,
+      'misc' => 101.0,
+      _ => _size.width - 44,
+    };
+    final bottom = _size.height - 12;
+    final top = bottom - items.length * 18;
+    return [
+      // A click anywhere else closes the menu.
+      Positioned.fill(
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () => setState(() => _openMenu = null),
+        ),
+      ),
+      placed(x - 3, bottom - bar.height, SpriteView(_skin, bar)),
+      for (final (i, item) in items.indexed)
+        placed(
+          x,
+          top + i * 18,
+          MouseRegion(
+            onEnter: (_) => setState(() => _hoverItem = item.id),
+            onExit: (_) => setState(() => _hoverItem = null),
+            child: GestureDetector(
+              key: Key('skin-playlist-item-${item.id}'),
+              behavior: HitTestBehavior.opaque,
+              onTap: () {
+                setState(() {
+                  _openMenu = null;
+                  _hoverItem = null;
+                });
+                unawaited(_run(item.id));
+              },
+              child: SpriteView(
+                _skin,
+                _hoverItem == item.id ? item.selected : item.normal,
+              ),
+            ),
+          ),
+        ),
+    ];
+  }
+
+  Widget _buildShaded(bool focused) {
+    final w = _size.width;
+    final index = _state.currentIndex;
+    final title = index >= 0 && index < _state.titles.length
+        ? '${index + 1}. ${_state.titles[index]}'
+        : '';
+    final time = _miniTime().trim();
+    return SkinCanvas(
+      size: Size(w, 14),
+      children: [
+        Positioned.fill(
+          child: CustomPaint(
+            painter: _PlaylistShadePainter(_skin, focused: focused),
+          ),
+        ),
+        Positioned.fill(
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onPanStart: (_) => widget.onDrag(),
+            onDoubleTap: widget.actions.toggleShade,
+          ),
+        ),
+        placed(
+          5,
+          4,
+          IgnorePointer(child: SkinText(_skin, title, width: w - 60)),
+        ),
+        placed(
+          w - 30 - time.length * SkinFont.charWidth,
+          4,
+          IgnorePointer(child: SkinText(_skin, time, width: 30)),
+        ),
+        placed(
+          w - 21,
+          3,
+          _press(
+            'unshade',
+            (down) => down
+                ? SpriteView(_skin, PlaylistSprites.unshadeDown)
+                : const SizedBox(width: 9, height: 9),
+            widget.actions.toggleShade,
+          ),
+        ),
+        placed(
+          w - 11,
+          3,
+          _press(
+            'close',
+            (down) => down
+                ? SpriteView(_skin, PlaylistSprites.closeDown)
+                : const SizedBox(width: 9, height: 9),
+            widget.onClose,
+          ),
+        ),
+      ],
+    );
+  }
+
+  String _miniTime() {
+    if (_state.currentIndex < 0) return '';
+    final p = widget.position;
+    return '${p.inMinutes.toString().padLeft(2)}:'
+        '${(p.inSeconds % 60).toString().padLeft(2, '0')}';
+  }
+
   String _runningTime() {
-    final known = widget.state.durationsMs.where((ms) => ms >= 0);
+    final known = _state.durationsMs.where((ms) => ms >= 0);
     final totalMs = known.fold<int>(0, (sum, ms) => sum + ms);
-    final selectedMs =
-        _selected == null || _selected! >= widget.state.durationsMs.length
-        ? 0
-        : math.max(0, widget.state.durationsMs[_selected!]);
+    var selectedMs = 0;
+    for (final i in _selected) {
+      if (i < _state.durationsMs.length) {
+        selectedMs += math.max(0, _state.durationsMs[i]);
+      }
+    }
     String clock(int ms) {
       final s = ms ~/ 1000;
       return '${s ~/ 60}:${(s % 60).toString().padLeft(2, '0')}';
     }
 
-    final complete = known.length == widget.state.durationsMs.length;
+    final complete = known.length == _state.durationsMs.length;
     return '${clock(selectedMs)}/${clock(totalMs)}${complete ? '' : '+'}';
   }
+}
+
+/// A dialog with the technical facts of one track.
+Future<void> showTrackInfo(
+  BuildContext context,
+  String path,
+  String title,
+  int durationMs,
+) {
+  final isUrl = path.startsWith('http');
+  final info = isUrl ? null : readAudioInfo(path);
+  int? size;
+  if (!isUrl) {
+    try {
+      size = File(path).lengthSync();
+    } on FileSystemException {
+      size = null;
+    }
+  }
+  String row(String label, Object? value) => '$label: ${value ?? 'unknown'}';
+  final length = durationMs < 0
+      ? null
+      : '${durationMs ~/ 60000}:${(durationMs ~/ 1000 % 60).toString().padLeft(2, '0')}';
+  return showDialog<void>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: Text(title, maxLines: 2, overflow: TextOverflow.ellipsis),
+      content: SelectableText(
+        [
+          row('Location', path),
+          row('Format', info?.format ?? (isUrl ? 'stream' : null)),
+          row('Length', length),
+          row(
+            'Channels',
+            info?.channels == null
+                ? null
+                : (info!.channels == 1 ? 'mono' : '${info.channels} (stereo)'),
+          ),
+          row(
+            'Sample rate',
+            info?.sampleRate == null ? null : '${info!.sampleRate} Hz',
+          ),
+          row(
+            'Bit rate',
+            info?.bitrateKbps == null ? null : '${info!.bitrateKbps} kbps',
+          ),
+          row(
+            'Size',
+            size == null
+                ? null
+                : '${(size / 1024 / 1024).toStringAsFixed(2)} MB',
+          ),
+        ].join('\n'),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('OK'),
+        ),
+      ],
+    ),
+  );
 }
 
 class _PlaylistFramePainter extends CustomPainter {
@@ -487,7 +1269,6 @@ class _PlaylistFramePainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final w = size.width;
     final h = size.height;
-    // Top: corners, tiles, and the title centred.
     tileSprite(
       canvas,
       skin,
@@ -512,7 +1293,6 @@ class _PlaylistFramePainter extends CustomPainter {
       focused ? PlaylistSprites.topRightFocused : PlaylistSprites.topRight,
       Offset(w - 25, 0),
     );
-    // Sides.
     tileSprite(
       canvas,
       skin,
@@ -525,7 +1305,6 @@ class _PlaylistFramePainter extends CustomPainter {
       PlaylistSprites.rightTile,
       Rect.fromLTWH(w - 20, 20, 20, h - 58),
     );
-    // Bottom.
     tileSprite(
       canvas,
       skin,
@@ -546,6 +1325,35 @@ class _PlaylistFramePainter extends CustomPainter {
       old.skin != skin || old.focused != focused;
 }
 
+class _PlaylistShadePainter extends CustomPainter {
+  _PlaylistShadePainter(this.skin, {required this.focused});
+
+  final WszSkin skin;
+  final bool focused;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    tileSprite(
+      canvas,
+      skin,
+      PlaylistSprites.shadeTile,
+      Rect.fromLTWH(25, 0, w - 75, 14),
+    );
+    paintSprite(canvas, skin, PlaylistSprites.shadeLeft, Offset.zero);
+    paintSprite(
+      canvas,
+      skin,
+      focused ? PlaylistSprites.shadeRightFocused : PlaylistSprites.shadeRight,
+      Offset(w - 50, 0),
+    );
+  }
+
+  @override
+  bool shouldRepaint(_PlaylistShadePainter old) =>
+      old.skin != skin || old.focused != focused;
+}
+
 class _PlaylistRowsPainter extends CustomPainter {
   _PlaylistRowsPainter({
     required this.colors,
@@ -557,7 +1365,7 @@ class _PlaylistRowsPainter extends CustomPainter {
 
   final PlaylistColors colors;
   final DeckState state;
-  final int? selected;
+  final Set<int> selected;
   final double scroll;
   final double rowHeight;
 
@@ -571,7 +1379,7 @@ class _PlaylistRowsPainter extends CustomPainter {
     for (var i = 0; i < state.titles.length; i++) {
       final top = i * rowHeight - scroll;
       if (top + rowHeight < 0 || top > size.height) continue;
-      if (i == selected) {
+      if (selected.contains(i)) {
         canvas.drawRect(
           Rect.fromLTWH(0, top, size.width, rowHeight),
           Paint()..color = colors.selectedBackground,

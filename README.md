@@ -66,9 +66,28 @@ have the right to use. Skins are treated as untrusted files: only the known
 bitmaps and text files are read, sizes are capped, and nothing is written out
 of the archive.
 
-Not drawn yet: the shaded equalizer and playlist, the small transport buttons
-of the playlist, and the playlist's SEL, MISC and LIST menus. The preamp
-slider is shown at 0 dB because the audio engine has no preamp.
+Every control of a skinned window works:
+
+- **Main window:** transport, eject, seek, volume, balance (double-click
+  centres it), shuffle, repeat, EQ and PL, the clock (click cycles elapsed,
+  remaining and playlist remaining), the visualizer (click cycles analyser,
+  oscilloscope and off), mono/stereo, kbps and kHz read from the file header,
+  the title bar (options, minimise, roll up, close) and the clutter bar:
+  O options, A always on top, I track info, D double size, V visualizer mode.
+  Rolled up, it keeps a small analyser, clock, transport and seek bar.
+- **Equalizer:** ten bands and the preamp (double-click centres a slider),
+  ON, AUTO (each track remembers its own settings), presets, and rolling up
+  to a bar with volume and balance when the skin includes `eq_ex.bmp`.
+- **Playlist:** click, Shift-click and Command-click selection, Delete,
+  Enter, Command-A, double-click to play, mouse-wheel and thumb scrolling,
+  height in whole rows from the bottom-right corner, rolling up, and the five
+  menus: ADD (address, folder, files), REM (all, crop, selected, missing
+  files), SEL (invert, none, all), MISC (sort, track info, shuffle the list),
+  LIST (new, save and load `.m3u`), plus the small transport buttons.
+
+Loading an `.m3u` whose songs the app has not been allowed to read asks for
+access to their folder once; macOS does not let a sandboxed app open them
+otherwise. Internet addresses play when the server serves a plain audio file.
 
 ## Tests
 
