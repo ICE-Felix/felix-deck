@@ -143,6 +143,56 @@ class PlayerEngine extends ChangeNotifier {
     _tracks.addAll(paths.map(Track.new));
     if (wasEmpty && _tracks.isNotEmpty) _currentIndex = 0;
     notifyListeners();
+    unawaited(_probeDurations());
+  }
+
+  /// Lengths of the files seen so far, by path.
+  final Map<String, Duration> _durations = <String, Duration>{};
+  bool _probing = false;
+
+  /// Time left until the end of the playlist, from [position] in the current
+  /// track. Null while the length of a track still to come is unknown.
+  Duration? playlistRemaining(Duration position) {
+    final current = currentTrack;
+    if (current == null) return Duration.zero;
+    final currentLength = _durations[current.path] ?? _duration;
+    var left = currentLength - position;
+    if (left.isNegative) left = Duration.zero;
+    for (var i = _currentIndex + 1; i < _tracks.length; i++) {
+      final length = _durations[_tracks[i].path];
+      if (length == null) return null;
+      left += length;
+    }
+    return left;
+  }
+
+  /// Reads the length of every track whose length is not known yet, one at a
+  /// time, by opening the file without decoding it.
+  Future<void> _probeDurations() async {
+    if (_probing) return;
+    _probing = true;
+    try {
+      while (true) {
+        final pending = _tracks
+            .map((track) => track.path)
+            .where((path) => !_durations.containsKey(path))
+            .toSet();
+        if (pending.isEmpty) break;
+        for (final path in pending) {
+          try {
+            final source = await _soloud.loadFile(path, mode: LoadMode.disk);
+            _durations[path] = _soloud.getLength(source);
+            await _soloud.disposeSource(source);
+          } on Object {
+            // Unreadable: count it as empty rather than block the total.
+            _durations[path] = Duration.zero;
+          }
+        }
+        notifyListeners();
+      }
+    } finally {
+      _probing = false;
+    }
   }
 
   Future<void> removeTrack(int index) async {
@@ -195,6 +245,7 @@ class PlayerEngine extends ChangeNotifier {
 
     _source = source;
     _duration = _soloud.getLength(source);
+    _durations[_tracks[index].path] = _duration;
     _handle = _soloud.play(source);
     _isPlaying = true;
     _finishedSub = source.allInstancesFinished.listen((_) {

@@ -4,6 +4,7 @@ import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:icefelix_window_manager/icefelix_window_manager.dart';
 
+import 'clock.dart';
 import 'deck_ui.dart';
 import 'dev_tools.dart';
 import 'panel_coordinator.dart';
@@ -79,6 +80,7 @@ class _PlayerWindowState extends State<PlayerWindow> {
   final WindowManager _wm = WindowManager.instance;
   bool _shaded = false;
   bool _onTop = false;
+  ClockMode _clockMode = ClockMode.elapsed;
 
   /// Seek position while the user drags the seek bar, null otherwise.
   double? _scrubbing;
@@ -160,16 +162,37 @@ class _PlayerWindowState extends State<PlayerWindow> {
                           : Deck.phosphor,
                     ),
                     const SizedBox(width: 4),
-                    ValueListenableBuilder<Duration>(
-                      valueListenable: _engine.position,
-                      builder: (context, position, _) =>
-                          Text(formatClock(position), style: Deck.lcd(24)),
+                    Expanded(
+                      child: GestureDetector(
+                        key: const Key('clock'),
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () =>
+                            setState(() => _clockMode = _clockMode.next),
+                        child: ValueListenableBuilder<Duration>(
+                          valueListenable: _engine.position,
+                          builder: (context, position, _) => FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: Alignment.centerLeft,
+                            child: Text(
+                              clockText(
+                                _clockMode,
+                                position: position,
+                                duration: _engine.duration,
+                                playlistRemaining: _engine.playlistRemaining(
+                                  position,
+                                ),
+                              ),
+                              style: Deck.lcd(24),
+                            ),
+                          ),
+                        ),
+                      ),
                     ),
                   ],
                 ),
                 const Spacer(),
                 Text(
-                  formatClock(_engine.duration),
+                  _clockMode.label,
                   style: Deck.lcd(10, color: Deck.phosphorDim),
                 ),
               ],

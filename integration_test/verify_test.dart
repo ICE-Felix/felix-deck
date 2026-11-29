@@ -37,6 +37,10 @@ void main() {
   late PlayerRuntime rt;
 
   bool missing(String name) => !File('$demo/$name').existsSync();
+  bool files3Missing() =>
+      missing('real_mix.mp3') ||
+      missing('real_instrumental.flac') ||
+      missing('real_mix.wav');
 
   setUpAll(() async {
     rt = await runPlayerWindow();
@@ -211,6 +215,61 @@ void main() {
       expect(rt.engine.currentIndex, 1);
     },
     skip: missing('tones.wav') || missing('real_mix.mp3'),
+  );
+
+  testWidgets(
+    'clicking the clock cycles elapsed, remaining and playlist remaining',
+    (tester) async {
+      await rt.engine.clearTracks();
+      final files = ['real_mix.mp3', 'real_instrumental.flac', 'real_mix.wav'];
+      rt.engine.addTracks([for (final f in files) '$demo/$f']);
+      await rt.engine.playIndex(0);
+      await waitUntil(
+        () => rt.engine.playlistRemaining(Duration.zero) != null,
+        'the length of every track to be known',
+      );
+      await tester.pumpWidget(
+        DeckApp(
+          child: PlayerWindow(engine: rt.engine, panels: rt.panels),
+        ),
+      );
+      final clock = find.byKey(const Key('clock'));
+
+      String shown() => tester
+          .widget<Text>(find.descendant(of: clock, matching: find.byType(Text)))
+          .data!;
+      int seconds(String text) {
+        final parts = text.replaceFirst('-', '').split(':');
+        return int.parse(parts[0]) * 60 + int.parse(parts[1]);
+      }
+
+      await tester.pump();
+      expect(shown(), isNot(startsWith('-')));
+      expect(find.text('ELAPSED'), findsOneWidget);
+
+      await tester.tap(clock);
+      await tester.pump();
+      expect(find.text('REMAINING'), findsOneWidget);
+      final trackLeft = seconds(shown());
+      final trackExpected =
+          (rt.engine.duration - rt.engine.position.value).inSeconds;
+      expect(shown(), startsWith('-'));
+      expect((trackLeft - trackExpected).abs(), lessThanOrEqualTo(1));
+
+      await tester.tap(clock);
+      await tester.pump();
+      expect(find.text('LIST LEFT'), findsOneWidget);
+      final listLeft = seconds(shown());
+      // Three 40-second clips, minus what has played of the first.
+      final listExpected = 120 - rt.engine.position.value.inSeconds;
+      expect((listLeft - listExpected).abs(), lessThanOrEqualTo(2));
+
+      await tester.tap(clock);
+      await tester.pump();
+      expect(find.text('ELAPSED'), findsOneWidget);
+      await rt.engine.stop();
+    },
+    skip: files3Missing(),
   );
 
   // ---------------------------------------------------------------- windows
